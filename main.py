@@ -7,6 +7,7 @@ Usage
     python main.py --chats                     # list your channels/groups with their ids
     python main.py                             # run forever, polling for new posts
     python main.py --once                      # single pass, then exit
+    python main.py --save --once               # ...and also send each match to Saved Messages
 
     # manage the lists in config.yaml from the terminal
     python main.py --sources                   # show the watched channels
@@ -47,7 +48,6 @@ Usage
     python main.py --tailor 42 --posting-file - --letter-only    # from stdin
     python main.py --tailor 42 --from-telegram                   # short text
     python main.py --note 42 --posting-file - --note-mode applied
-    python main.py --pipeline-check            # agent paths + model server status
     python main.py --pipeline-check            # agent paths + model server status
 """
 
@@ -360,11 +360,18 @@ def _confirm(prompt: str, *, default: bool = True) -> bool:
     return answer in {"y", "yes"}
 
 
-def _choose_note_mode(default: str = "research") -> str:
+def _choose_note_mode(
+    default: str = "research", existing: dict[str, Any] | None = None
+) -> str:
     safe_print("")
     safe_print("  Record it in the job notes?")
-    safe_print("    a = applied      (letter copied into the note, status: applied)")
-    safe_print("    r = researching  (description filled, letter block empty)")
+    if existing:
+        safe_print("    a = applied      (already noted: nothing written)")
+        safe_print("    r = researching  (already noted: nothing written)")
+        safe_print("    u = update       (rewrite the note that already exists)")
+    else:
+        safe_print("    a = applied      (letter copied into the note, status: applied)")
+        safe_print("    r = researching  (description filled, letter block empty)")
     safe_print("    n = no record    (leave the vault alone)")
     try:
         answer = input(f"  choice [{default[0]}] ").strip().lower()
@@ -374,9 +381,24 @@ def _choose_note_mode(default: str = "research") -> str:
         return default
     if answer in {"a", "applied", "y", "yes"}:
         return "applied"
+    if answer in {"u", "update"} and existing:
+        return "update"
     if answer in {"n", "no", "none", "s", "skip"}:
         return "skip"
     return "research"
+
+
+def _print_existing(existing: dict[str, Any] | None) -> None:
+    """The note that already covers this posting, if agent_jobnote found one."""
+    if not existing:
+        return
+    safe_print(f"  ! already in the vault: {existing.get('path', '?')}")
+    safe_print(
+        f"    {existing.get('org') or '?'} | {existing.get('role') or '?'} | "
+        f"status {existing.get('status') or '?'} | "
+        f"deadline {existing.get('deadline') or '?'} | "
+        f"score {existing.get('score', '?')}/10"
+    )
 
 
 def _posting_from_file(source: str) -> str:
@@ -397,6 +419,7 @@ async def cmd_tailor(
     note_mode: str = "research",
     posting_file: str | None = None,
     from_telegram: bool = False,
+    update: bool = False,
 ) -> int:
     """One saved post -> tailor -> optionally a job note. No prompts except the note choice."""
     body: str | None = _posting_from_file(posting_file).strip() if posting_file else None
@@ -446,6 +469,9 @@ async def cmd_tailor(
             posted=_row_value(row, "message_date"),
         )
         safe_print(f"posting: {pipeline.rel(path)} ({len(body)} chars)")
+        existing = pipeline.find_existing(body)
+        if existing:
+            _print_existing(existing)
 
         key = pipeline.state_key(row)
         outcome = pipeline.tailor(path, letter_only=letter_only)
@@ -456,8 +482,14 @@ async def cmd_tailor(
         if note_mode == "none":
             return 0
 
+        if existing and not update:
+            safe_print("  = already in the vault - nothing to write")
+            safe_print("    pass --update to rewrite that note (or press u in --review)")
+            pipeline.record(key, duplicate=existing.get("path", ""))
+            return 0
+
         applied = note_mode == "applied"
-        note_out = pipeline.note(path, applied=applied)
+        note_out = pipeline.note(path, applied=applied, update=update)
         if note_out.ok:
             notes = [
                 item
@@ -468,6 +500,7 @@ async def cmd_tailor(
                 key,
                 note=notes[0] if notes else "",
                 applied=applied,
+                duplicate=existing.get("path") if existing else None,
                 note_at=pipeline.now_iso(),
             )
         return 0 if note_out.ok else 1
@@ -483,6 +516,7 @@ async def cmd_note(
     applied: bool = False,
     posting_file: str | None = None,
     from_telegram: bool = False,
+    update: bool = False,
 ) -> int:
     """One saved post -> a job note, without running agent_tailer."""
     body: str | None = _posting_from_file(posting_file).strip() if posting_file else None
@@ -520,7 +554,19 @@ async def cmd_note(
             posted=_row_value(row, "message_date"),
         )
         safe_print(f"posting: {pipeline.rel(path)} ({len(body)} chars)")
-        outcome = pipeline.note(path, applied=applied)
+        existing = pipeline.find_existing(body)
+        if existing:
+            _print_existing(existing)
+        if existing and not update:
+            safe_print("  = already in the vault - nothing to write")
+            safe_print("    pass --update to rewrite that note (or press u in --review)")
+            pipeline.record(
+                pipeline.state_key(row),
+                duplicate=existing.get("path", ""),
+                note_at=pipeline.now_iso(),
+            )
+            return 0
+        outcome = pipeline.note(path, applied=applied, update=update)
         if outcome.ok:
             notes = [
                 item
@@ -531,6 +577,7 @@ async def cmd_note(
                 pipeline.state_key(row),
                 note=notes[0] if notes else "",
                 applied=applied,
+                duplicate=existing.get("path") if existing else None,
                 note_at=pipeline.now_iso(),
             )
         return 0 if outcome.ok else 1
@@ -585,9 +632,53 @@ async def cmd_review(
             safe_print(f"  posting saved: {pipeline.rel(path)} ({len(body)} chars)")
             return path, (pipeline.state_key(row) if row is not None else None)
 
-        def prompt_note(body_path: Path, key: str | None, *, tailored: bool) -> None:
-            mode = _choose_note_mode("research")
+        def prompt_note(body_path: Path, key: str | None, *, tailored: bool,
+                        existing: dict[str, Any] | None = None) -> None:
+            mode = _choose_note_mode("research", existing=existing)
             if mode == "skip":
+                return
+            if existing and mode in ("applied", "research"):
+                # agent_jobnote would answer EXISTS; say so instead of spending a model run.
+                safe_print("  = already in the vault - nothing new to write")
+                safe_print(f"    {existing.get('path', '?')}")
+                hint = " with this run's letter" if tailored else ""
+                safe_print(f"    choose u to rewrite that note{hint}, or n to leave it alone")
+                if key:
+                    pipeline.record(
+                        key,
+                        duplicate=existing.get("path", ""),
+                        note_at=pipeline.now_iso(),
+                    )
+                return
+            if mode == "update" and existing:
+                applied = bool(tailored)
+                if (existing.get("status") or "").lower() == "applied" and not tailored:
+                    if not _confirm(
+                        f"  {existing.get('path', 'the note')} is marked applied; updating it "
+                        "without a new letter resets the status. Continue?",
+                        default=False,
+                    ):
+                        return
+                outcome = pipeline.note(
+                    body_path, applied=applied, update=True, today=pipeline.now_iso()[:10]
+                )
+                if outcome.ok and key:
+                    notes = [
+                        item
+                        for item in outcome.changed
+                        if item.startswith("25 - Opportunities Pipeline/Jobs & Internships/")
+                    ]
+                    pipeline.record(
+                        key,
+                        note=notes[0] if notes else "",
+                        applied=applied,
+                        duplicate=True,
+                        note_at=pipeline.now_iso(),
+                    )
+                if outcome.ok:
+                    _print_existing(existing)
+                else:
+                    safe_print("  ! update was refused or failed; nothing was changed")
                 return
             if mode == "applied" and not tailored:
                 if not _confirm(
@@ -609,6 +700,18 @@ async def cmd_review(
                     applied=(mode == "applied"),
                     note_at=pipeline.now_iso(),
                 )
+            if outcome.ok:
+                _print_existing(existing)
+                dup = pipeline.duplicate_path(outcome)
+                if dup and key:
+                    pipeline.record(key, duplicate=dup)
+
+        async def _existing_for(body: str) -> dict[str, Any] | None:
+            """Look up whether agent_jobnote already has a note for this posting."""
+            existing = pipeline.find_existing(body)
+            if existing:
+                _print_existing(existing)
+            return existing
 
         async def obtain_posting(row: Any) -> str | None:
             """The full listing. Telegram usually holds only the short teaser."""
@@ -640,6 +743,8 @@ async def cmd_review(
                 return
             safe_print(f"  posting: {pipeline.first_line(body)}  ({len(body)} chars)")
 
+            existing = await _existing_for(body)
+
             if letter_only:
                 want_tailor = _confirm("  tailor the cover letter for this post? (no CV)", default=True)
             else:
@@ -647,7 +752,7 @@ async def cmd_review(
 
             path, key = stage(body, row)
             if not want_tailor:
-                prompt_note(path, key, tailored=False)
+                prompt_note(path, key, tailored=False, existing=existing)
                 return
 
             outcome = pipeline.tailor(path, letter_only=letter_only)
@@ -658,7 +763,7 @@ async def cmd_review(
                 return
             if key:
                 pipeline.record(key, artifacts=outcome.changed)
-            prompt_note(path, key, tailored=True)
+            prompt_note(path, key, tailored=True, existing=existing)
 
         async def note_row(row: Any) -> None:
             """j: record the post without running agent_tailer."""
@@ -666,8 +771,9 @@ async def cmd_review(
             if body is None:
                 return
             safe_print(f"  posting: {pipeline.first_line(body)}  ({len(body)} chars)")
+            existing = await _existing_for(body)
             path, key = stage(body, row)
-            prompt_note(path, key, tailored=False)
+            prompt_note(path, key, tailored=False, existing=existing)
 
         def paste_row(first: str = "") -> None:
             body = _read_pasted(first)
@@ -675,16 +781,19 @@ async def cmd_review(
                 safe_print("  ! empty posting, ignored")
                 return
             safe_print(f"  {pipeline.first_line(body)}  ({len(body)} chars)")
+            existing = pipeline.find_existing(body)
+            if existing:
+                _print_existing(existing)
             want_tailor = _confirm("  tailor the CV + cover letter for this post?", default=True)
             path, _key = stage(body, None)
             if not want_tailor:
-                prompt_note(path, None, tailored=False)
+                prompt_note(path, None, tailored=False, existing=existing)
                 return
             outcome = pipeline.tailor(path)
             if not outcome.ok:
                 safe_print("  ! tailoring did not produce a usable result; nothing was recorded")
                 return
-            prompt_note(path, None, tailored=True)
+            prompt_note(path, None, tailored=True, existing=existing)
 
         def show_row(row: Any, body: str | None) -> None:
             if body is None:
@@ -795,7 +904,7 @@ async def cmd_review(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="main.py",
-        description="Read job channels/groups, match ordered rules, save matches to Saved Messages.",
+        description="Read job channels/groups, match ordered rules, keep matches in a local review list (optionally also send them to Saved Messages).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "date formats: '2026-11-14', '2026-11-14 15:34:45', "
@@ -834,8 +943,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", action="store_true", help="show per-chat scan progress and exit")
     parser.add_argument("--once", action="store_true", help="single scan pass, then exit")
     parser.add_argument("--dry-run", action="store_true", help="print matches without saving them")
-    parser.add_argument("--no-save", dest="save_to_telegram", action="store_false", default=None, help="record matches locally without sending them to Saved Messages")
-    parser.add_argument("--save", dest="save_to_telegram", action="store_true", help="send matches to Saved Messages (default)")
+    parser.add_argument("--no-save", dest="save_to_telegram", action="store_false", default=None, help="record matches locally without sending them to Saved Messages (default)")
+    parser.add_argument("--save", dest="save_to_telegram", action="store_true", help="also send every match to Saved Messages")
     parser.add_argument("--review", action="store_true", help="review saved posts in deadline order; Enter/o opens the post, n skips to the next one, x deletes it, z archives it, a tailors it, j writes the note")
     parser.add_argument("--archive", action="store_true", help="walk the archived posts instead of the normal review (z on a post archives it, z again restores it); implies --review")
     parser.add_argument("--null-first", action="store_true", help="with --review: start with posts that have no detected deadline (oldest posted first)")
@@ -869,6 +978,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="with --tailor/--note: use the saved Telegram text even if it is the short version",
     )
     agents.add_argument(
+        "--update", action="store_true",
+        help="with --note/--tailor: allow rewriting the note that already covers this posting "
+             "(default: detect it and refuse to overwrite)",
+    )
+    agents.add_argument(
         "--pipeline-check", action="store_true",
         help="show the agent paths, the shared inbox and the model server status, then exit",
     )
@@ -888,7 +1002,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     window.add_argument(
         "--replace-saved", dest="replace_saved", action="store_true", default=None,
-        help="re-send and re-record messages already in Saved Messages (default: skip them)",
+        help="re-record and re-send posts that are already saved (default: skip them)",
     )
 
     read_state = parser.add_mutually_exclusive_group()
@@ -1121,6 +1235,7 @@ def main(argv: list[str] | None = None) -> int:
                     note_mode="none" if args.note_mode == "none" else args.note_mode,
                     posting_file=args.posting_file,
                     from_telegram=args.from_telegram,
+                    update=args.update,
                 )
             )
         elif args.note is not None:
@@ -1131,6 +1246,7 @@ def main(argv: list[str] | None = None) -> int:
                     applied=(args.note_mode == "applied"),
                     posting_file=args.posting_file,
                     from_telegram=args.from_telegram,
+                    update=args.update,
                 )
             )
         elif args.review or args.archive:

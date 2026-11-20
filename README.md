@@ -1,12 +1,13 @@
 # Telegram Job Saver
 
 Watches the job channels/groups you choose, matches posts against your ordered rules,
-and re-sends every match to **your Saved Messages** so you can review and apply
-later — without scrolling through dozens of channels.
+and keeps every match in a local review list — optionally re-sending it to
+**your Saved Messages** — so you can review and apply later, without scrolling
+through dozens of channels.
 
 ```
-  channels / groups  ──►  rule filter  ──►  Saved Messages
-   (config.yaml)         (include/exclude)      (review later)
+  channels / groups  ──►  rule filter  ──►  local review list  (──► Saved Messages)
+   (config.yaml)         (include/exclude)    (--review)            (--save)
 ```
 
 Runs as **your own user account** (not a bot), so it can read any channel or
@@ -259,8 +260,8 @@ To start over (re-read history, keep the local record):
 python main.py --reset-checkpoint --once
 ```
 
-Posts already sent to Saved Messages are never sent twice even after a reset —
-the `(chat_id, message_id)` table blocks them.
+Posts already recorded are never recorded twice even after a reset — the
+`(chat_id, message_id)` table blocks them.
 
 ### Mark as read, or leave unread
 
@@ -284,7 +285,7 @@ real run still needs to see.
 ### Replace already-saved posts
 
 By default, posts already in `saved_messages` are skipped — even inside an
-explicit `--from` window — so re-running never duplicates them in Saved Messages.
+explicit `--from` window — so re-running never records or re-sends them.
 
 To force a re-send (for example, after you fixed the rules and want the same
 window re-evaluated):
@@ -331,7 +332,8 @@ first scan looks at the last `initial_scan_limit` posts (default 200) per chat,
 ignoring anything older than `max_age_days` (default 14). After that it resumes
 from the checkpoint.
 
-**Saving modes** (`saving.mode`):
+**Saving modes** (`saving.mode`) — only used when sending to Saved Messages is
+switched on:
 
 | mode | what lands in Saved Messages |
 |---|---|
@@ -341,6 +343,18 @@ from the checkpoint.
 
 With `append_note: true` a short `🔎 matched: python, django` line follows each
 saved post, so you know *why* it was kept.
+
+**Local by default.** A match is recorded in `jobsaver.sqlite3` and nothing is
+sent anywhere: the bot never writes to your Saved Messages unless you ask.
+
+```bash
+python main.py --once            # record matches, send nothing
+python main.py --save --once     # ...and also send each match to Saved Messages
+```
+
+Set `runtime.save_to_telegram: true` to make sending permanent, or run with
+`--save` when you want it for one pass. `--no-save` still works and is the
+default.
 
 **Local history.** Every save is also recorded in `jobsaver.sqlite3`:
 
@@ -387,8 +401,8 @@ Science`, …); `id=` is the row id to use with `--tailor` / `--note`.
 | `a` `l` `j` `s` `p` | apply / letter-only / job note / show text / paste a post — see [From review to a tailored CV and a job note](#from-review-to-a-tailored-cv-and-a-job-note) |
 
 If the Telegram app is not registered for `tg://` links, the post opens in your
-browser instead. `--no-save` records matches locally without sending anything
-to Saved Messages, so `--review` is the natural companion to it.
+browser instead. Matches are recorded locally by default, so `--review` is where
+everything lands; `--save` additionally mirrors each match to Saved Messages.
 
 ### Archive posts you don't want in the way
 
@@ -445,11 +459,29 @@ a ─► paste the FULL posting (open the link), then a line with only  EOF
       (type EOF straight away to use the short Telegram text instead)
         │
         ▼
+   already in the vault? ─► agent_jobnote --match (read-only, no model)
+        │  strong match: the note path, org/role/status/deadline, score
+        ▼
    tailor the CV + cover letter? [Y/n] ─► run agent_tailer inline, then come back
                                         └─ n ─► straight to the next question
         ▼
-   record it?  a = applied · r = researching · n = no record
+   record it?  a = applied · r = researching · u = update existing · n = no record
 ```
+
+After you paste, the pipeline asks `agent_jobnote` whether this posting already
+has a note (its own fuzzy matcher, no model call) and prints the result before
+anything runs:
+
+```
+  ! already in the vault: 25 - Opportunities Pipeline/Jobs & Internships/Technical Officer — Bio Safe Trading PLC.md
+    Bio Safe Trading PLC | Technical Officer | status applied | deadline 2026-11-20 | score 10/10
+    the note agent will not create a second note for this job
+```
+
+A strong match is a warning, not a block: you can still tailor a fresh CV, and
+the note step then offers `u = update` in addition to the usual choices. Without
+`u`, the note agent reports `EXISTS`, writes nothing, and the bridge records the
+existing note as `in vault` on that review line (badge) instead of `noted`.
 
 | key | action |
 |---|---|
@@ -470,6 +502,7 @@ a quick research note, rarely good enough for a CV.
 |---|---|
 | `a` | `agent_jobnote --cover-letter`: the letter that was just written is copied into the note, `status: applied`, submission date set. If no letter was tailored in this run, you are asked once before the *current* master letter is copied. |
 | `r` | Research note: the description block is filled, the letter block stays empty. |
+| `u` | Only offered when a note already exists: `agent_jobnote --update` rewrites that note in place. If it is currently `applied` and no fresh letter was tailored, you are asked once first. |
 | `n` | Nothing is written to the vault. |
 
 If `agent_tailer` fails (model server down, unusable output, non-zero exit),
@@ -486,6 +519,7 @@ python main.py --tailor 42 --posting-file - --letter-only  # letter only
 python main.py --tailor 42 --posting-file - --note-mode none  # tailer only
 python main.py --note 42 --posting-file -                  # note only
 python main.py --note 42 --posting-file - --note-mode applied # note + the current letter
+python main.py --note 42 --posting-file - --update         # rewrite the note that exists
 python main.py --tailor 42 --from-telegram                 # short text on purpose
 ```
 
@@ -497,7 +531,7 @@ Files this bridge writes:
 | path | content |
 |---|---|
 | `_pipeline/inbox/<stamp>-<slug>.md` | the exact post text handed to both agents, plus `Posting:` / `Channel:` / `Posted:` lines |
-| `_pipeline/state.json` | which posts were tailored/noted, and whether they were marked applied |
+| `_pipeline/state.json` | which posts were tailored/noted, whether they were marked applied, and which already-existing note a post matched (`duplicate`) |
 
 `_pipeline/` is git-ignored. The two agents keep their own artifacts and their
 own write sandboxes: `agent_tailer/out/`, `agent_jobnote/out/`, and the vault
@@ -555,6 +589,7 @@ PIPELINE_PYTHON="C:\...\python.exe"
 | `runtime.max_messages_per_poll` | `100` | posts handled per chat per cycle |
 | `runtime.max_age_days` | `14` | ignore older posts (`0` = no limit) |
 | `runtime.dry_run` | `false` | never save, only print |
+| `runtime.save_to_telegram` | `false` | also send each match to Saved Messages (`--save`) |
 | `runtime.replace_saved` | `false` | re-send posts already in Saved Messages |
 | `storage.database` | `jobsaver.sqlite3` | dedupe/history database |
 | `storage.log_file` | `logs/jobsaver.log` | rotating log file |

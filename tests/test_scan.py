@@ -138,7 +138,11 @@ class FakeClient:
 
 def build_saver(tmpdir: str, **overrides) -> JobSaver:
     saving = overrides.pop("saving", SavingConfig())
-    runtime = overrides.pop("runtime", RuntimeConfig(initial_scan_limit=50, max_age_days=14))
+    # Most scan tests are about the Telegram path, so opt into it explicitly:
+    # sending to Saved Messages is no longer the default (local-only is).
+    runtime = overrides.pop(
+        "runtime", RuntimeConfig(initial_scan_limit=50, max_age_days=14, save_to_telegram=True)
+    )
     filters = overrides.pop(
         "filters", FilterConfig(rules=["!unpaid", "python", "django"])
     )
@@ -206,8 +210,31 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(saver.store.get_last_message_id(-1001234567890), 6)
         self.assertEqual(saver.store.count_saved(), 2)
 
+    def test_local_only_by_default_forwards_nothing(self):
+        saver = self.make_saver(runtime=RuntimeConfig())
+        saver.client = FakeClient([make_message(2, "Hiring: Senior Python Engineer")])
+
+        self.assertEqual(asyncio.run(saver.scan_chat(self.channel)), 1)
+
+        self.assertEqual(saver.client.forwarded, [])
+        self.assertEqual(saver.client.sent, [])
+        self.assertEqual(saver.store.count_saved(), 1)
+        row = saver.store.find_saved(-1001234567890, 2)
+        self.assertEqual(row["mode"], "local")
+
+    def test_local_only_does_not_record_the_same_post_twice(self):
+        saver = self.make_saver(runtime=RuntimeConfig())
+        saver.client = FakeClient([make_message(2, "Hiring: Senior Python Engineer")])
+
+        self.assertEqual(asyncio.run(saver.scan_chat(self.channel)), 1)
+        saver.store.reset_checkpoints()
+        self.assertEqual(asyncio.run(saver.scan_chat(self.channel)), 0)
+
+        self.assertEqual(saver.store.count_saved(), 1)
+        self.assertEqual(saver.client.forwarded, [])
+
     def test_first_run_reads_history_newest_limited(self):
-        saver = self.make_saver(runtime=RuntimeConfig(initial_scan_limit=2))
+        saver = self.make_saver(runtime=RuntimeConfig(initial_scan_limit=2, save_to_telegram=True))
         saver.client = FakeClient([
             make_message(1, "python job 1"),
             make_message(2, "python job 2"),
@@ -405,7 +432,7 @@ class ScanTests(unittest.TestCase):
         ]
         saver = self.make_saver(
             scan=ScanConfig(from_date=start, resume=False, max_history_messages=10),
-            runtime=RuntimeConfig(max_age_days=0),
+            runtime=RuntimeConfig(max_age_days=0, save_to_telegram=True),
         )
         saver.client = FakeClient(messages)
 
@@ -426,7 +453,9 @@ class ScanTests(unittest.TestCase):
         nov = lambda d, h=0, m=0: datetime(2026, 11, d, h, m, 0, tzinfo=timezone.utc)  # noqa: E731
 
         # --- first run: three posts, stops at Nov 3 10:00 -----------------
-        first = self.make_saver(runtime=RuntimeConfig(initial_scan_limit=50, max_age_days=0))
+        first = self.make_saver(
+            runtime=RuntimeConfig(initial_scan_limit=50, max_age_days=0, save_to_telegram=True)
+        )
         first.client = FakeClient([
             at(nov(1))(1, "python job 1"),
             at(nov(2))(2, "python job 2"),
@@ -438,7 +467,10 @@ class ScanTests(unittest.TestCase):
 
         # --- restart: resume must pick up exactly where it stopped --------
         second = self.make_saver(
-            session="test2", runtime=RuntimeConfig(initial_scan_limit=50, max_age_days=0)
+            session="test2",
+            runtime=RuntimeConfig(
+                initial_scan_limit=50, max_age_days=0, save_to_telegram=True
+            ),
         )
         second.client = FakeClient([
             at(nov(1))(1, "python job 1"),          # already seen

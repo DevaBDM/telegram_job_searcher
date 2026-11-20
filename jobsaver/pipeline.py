@@ -11,6 +11,11 @@ and calls the two one-shot entry points, streaming their output so you can see
 the model work.  Both agents enforce their own write sandbox, so a bug here
 cannot corrupt the vault.
 
+Duplicate detection is the note agent's job too: ``find_existing()`` calls its
+read-only ``--match`` mode (same fuzzy matcher the agent uses before writing),
+and ``duplicate_path()`` reads back the verdict of a note run that wrote
+nothing.
+
 Layout, derived from this file (no absolute paths are hardcoded)::
 
     Obsidian Vault/
@@ -190,6 +195,7 @@ class RunOutcome:
     seconds: float
     changed: list[str] = field(default_factory=list)
     started_at: float = 0.0
+    output: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -249,10 +255,16 @@ def _run(
     cwd: Path,
     *,
     title: str,
-) -> tuple[int, float, list[str]]:
-    """Run one agent, streaming its output. Returns (exit code, seconds, changed files)."""
+) -> tuple[int, float, list[str], list[str]]:
+    """Run one agent, streaming its output.
+
+    Returns (exit code, seconds, changed files, output lines).  The lines are
+    kept so the caller can read the agent's own ``EXISTS``/``DUPLICATE`` verdict
+    after a stream that has already scrolled past.
+    """
     before = snapshot_artifacts()
     started = time.monotonic()
+    lines: list[str] = []
 
     safe_print("")
     safe_print("─" * 72)
@@ -274,11 +286,12 @@ def _run(
         )
     except OSError as exc:
         safe_print(f"[!!] could not start {agent}: {exc}")
-        return 2, 0.0, []
+        return 2, 0.0, [], []
 
     assert process.stdout is not None
     for line in process.stdout:
         safe_print(line.rstrip("\n"))
+        lines.append(line.rstrip("\n"))
     process.stdout.close()
     code = process.wait()
     seconds = time.monotonic() - started
@@ -291,7 +304,7 @@ def _run(
     for path in changed:
         safe_print(f"  ↳ {path}")
     safe_print("─" * 72)
-    return code, seconds, changed
+    return code, seconds, changed, lines
 
 
 def tailor(
@@ -305,13 +318,13 @@ def tailor(
     if letter_only:
         command.append("--letter-only")
     command.extend(extra)
-    code, seconds, changed = _run(
+    code, seconds, changed, output = _run(
         "agent_tailer",
         command,
         TAILER_DIR,
         title="agent_tailer — CV + cover letter" if not letter_only else "agent_tailer — cover letter only",
     )
-    return RunOutcome("agent_tailer", list(command), code, seconds, changed)
+    return RunOutcome("agent_tailer", list(command), code, seconds, changed, output=output)
 
 
 def note(
@@ -319,6 +332,7 @@ def note(
     *,
     applied: bool = False,
     today: str | None = None,
+    update: bool = False,
     extra: Sequence[str] = (),
 ) -> RunOutcome:
     """Run ``agent_jobnote/run.py``.
@@ -326,20 +340,90 @@ def note(
     ``applied=True`` passes ``--cover-letter``: the agent copies the current
     master letter into the note and records ``status: applied`` with the
     submission date.  Only use it when the letter was actually sent.
+
+    ``update=True`` passes ``--update``: the agent may rewrite the note that
+    already covers this posting instead of refusing with ``EXISTS``.
     """
     command = [python_executable(), "run.py", "--posting", str(posting)]
     if applied:
         command.append("--cover-letter")
+    if update:
+        command.append("--update")
     if today:
         command.extend(["--today", today])
     command.extend(extra)
-    code, seconds, changed = _run(
+    code, seconds, changed, output = _run(
         "agent_jobnote",
         command,
         JOBNOTE_DIR,
-        title="agent_jobnote — vault note" + (" (applied)" if applied else ""),
+        title=(
+            "agent_jobnote — vault note"
+            + (" (applied)" if applied else "")
+            + (" (update)" if update else "")
+        ),
     )
-    return RunOutcome("agent_jobnote", list(command), code, seconds, changed)
+    return RunOutcome("agent_jobnote", list(command), code, seconds, changed, output=output)
+
+
+# --------------------------------------------------------------------------- #
+# Duplicate check: ask agent_jobnote, do not re-implement its matcher
+# --------------------------------------------------------------------------- #
+def find_existing(posting: str, *, timeout: float = 20.0) -> dict[str, Any] | None:
+    """The note that already covers this posting, according to agent_jobnote.
+
+    Calls ``run.py --match - --json`` (read-only, no model, no writes) and
+    returns the *strong* match payload, or ``None``.  Any failure returns
+    ``None``: a broken probe must never block the review.
+    """
+    if not posting.strip():
+        return None
+    command = [python_executable(), "run.py", "--match", "-", "--json"]
+    try:
+        completed = subprocess.run(
+            command,
+            cwd=str(JOBNOTE_DIR),
+            input=posting,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=agent_env(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+    text = (completed.stdout or "").strip()
+    start = text.find("{")
+    if start < 0:
+        return None
+    try:
+        payload, _end = json.JSONDecoder().raw_decode(text[start:])
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or not payload.get("strong"):
+        return None
+    match = payload.get("match")
+    return match if isinstance(match, dict) else None
+
+
+_EXISTS_LINE = re.compile(r"^(?:EXISTS\s*-\s*|DUPLICATE:\s*)(.+?)\s*$")
+
+
+def duplicate_path(outcome: RunOutcome) -> str | None:
+    """The path agent_jobnote reported as an existing note, if it did.
+
+    A run that wrote a note has a changed file; callers should only consult this
+    when nothing was written.  ``DUPLICATE: NONE`` is not a path.
+    """
+    for line in outcome.output:
+        match = _EXISTS_LINE.match(line.strip())
+        if not match:
+            continue
+        path = match.group(1).strip()
+        if path and path.upper() != "NONE":
+            return path
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -383,6 +467,8 @@ def badge(entry: Mapping[str, Any]) -> str:
     parts: list[str] = []
     if entry.get("note"):
         parts.append("noted")
+    if entry.get("duplicate"):
+        parts.append("in vault")
     if entry.get("applied"):
         parts.append("applied")
     if entry.get("tailored"):

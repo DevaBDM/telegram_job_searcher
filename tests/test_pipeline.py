@@ -165,7 +165,7 @@ def make_saver():
 
 
 class ReviewPipelineTests(TempWork):
-    def run_review(self, keys, note_outcome=None):
+    def run_review(self, keys, note_outcome=None, existing=None):
         tailor = patch.object(
             pipeline, "tailor", return_value=pipeline.RunOutcome("agent_tailer", [], 0, 1.0, [])
         ).start()
@@ -176,6 +176,7 @@ class ReviewPipelineTests(TempWork):
             return_value=note_outcome
             or pipeline.RunOutcome("agent_jobnote", [], 0, 1.0, ["25 - Opportunities Pipeline/Jobs & Internships/Acme.md"]),
         ).start()
+        find = patch.object(pipeline, "find_existing", return_value=existing).start()
         record = patch.object(pipeline, "record", return_value={}).start()
         write = patch.object(pipeline, "write_posting", return_value=Path("/tmp/posting.md")).start()
         patcher = (
@@ -191,7 +192,7 @@ class ReviewPipelineTests(TempWork):
             self.addCleanup(item.stop)
 
         result = asyncio.run(main.cmd_review(object()))
-        return result, {"tailor": tailor, "note": note, "record": record, "write": write}
+        return result, {"tailor": tailor, "note": note, "record": record, "write": write, "find": find}
 
     def test_t_tailors_and_skips_the_note_when_asked(self):
         result, calls = self.run_review(["t", "Full pasted posting", "EOF", "", "s", "q"])
@@ -257,6 +258,75 @@ class ReviewPipelineTests(TempWork):
         calls["tailor"].assert_not_called()
         calls["note"].assert_called_once()
         self.assertFalse(calls["note"].call_args.kwargs["applied"])
+
+    # -- existing-note detection (agent_jobnote --match) --------------------
+    EXISTING = {
+        "path": "25 - Opportunities Pipeline/Jobs & Internships/Senior Backend Developer — Acme PLC.md",
+        "org": "Acme PLC",
+        "role": "Senior Backend Developer",
+        "status": "researching",
+        "deadline": "2026-11-20",
+        "score": 9,
+    }
+
+    def test_a_known_posting_is_checked_and_announced(self):
+        _result, calls = self.run_review(
+            ["j", "Full posted", "EOF", "n", "q"], existing=self.EXISTING
+        )
+
+        calls["find"].assert_called_once()
+        calls["note"].assert_not_called()
+
+    def test_a_on_a_known_posting_writes_nothing_and_records_the_match(self):
+        _result, calls = self.run_review(
+            ["j", "Full posted", "EOF", "a", "q"], existing=self.EXISTING
+        )
+
+        calls["note"].assert_not_called()
+        dup_calls = [
+            call for call in calls["record"].call_args_list if call.kwargs.get("duplicate")
+        ]
+        self.assertTrue(dup_calls)
+        self.assertEqual(dup_calls[-1].kwargs["duplicate"], self.EXISTING["path"])
+
+    def test_u_rewrites_the_existing_note(self):
+        _result, calls = self.run_review(
+            ["j", "Full posted", "EOF", "u", "q"], existing=self.EXISTING
+        )
+
+        calls["note"].assert_called_once()
+        self.assertTrue(calls["note"].call_args.kwargs["update"])
+        self.assertFalse(calls["note"].call_args.kwargs["applied"])
+
+    def test_u_with_a_fresh_letter_marks_the_note_applied(self):
+        _result, calls = self.run_review(
+            ["t", "Full posted", "EOF", "", "u", "q"], existing=self.EXISTING
+        )
+
+        self.assertTrue(calls["note"].call_args.kwargs["update"])
+        self.assertTrue(calls["note"].call_args.kwargs["applied"])
+
+    def test_updating_an_applied_note_without_a_letter_needs_confirmation(self):
+        applied = dict(self.EXISTING, status="applied")
+        # u -> decline ("" is the default "no") -> nothing happens
+        _result, calls = self.run_review(
+            ["j", "Full posted", "EOF", "u", "", "q"], existing=applied
+        )
+
+        calls["note"].assert_not_called()
+
+    def test_an_exists_verdict_is_recorded_even_without_a_precheck(self):
+        exists = pipeline.RunOutcome("agent_jobnote", [], 0, 1.0, [])
+        exists.output = ["EXISTS - 25 - Opportunities Pipeline/Jobs & Internships/Acme.md"]
+        _result, calls = self.run_review(
+            ["j", "Full posted", "EOF", "r", "q"], note_outcome=exists
+        )
+
+        dup_calls = [
+            call for call in calls["record"].call_args_list if call.kwargs.get("duplicate")
+        ]
+        self.assertTrue(dup_calls)
+        self.assertIn("Acme.md", dup_calls[-1].kwargs["duplicate"])
 
     def test_a_pasted_posting_at_the_prompt_starts_the_tailor(self):
         pasted = "Junior Software Developer at Example PLC, Addis Ababa. Apply to hr@example.com."
@@ -330,6 +400,82 @@ class AgentInvocationTests(TempWork):
         self.assertIn("--cover-letter", outcome.command)
         self.assertEqual(outcome.command[-2:], ["--today", "2026-11-17"])
 
+    def test_note_passes_update_when_asked(self):
+        agent = self.stub("print('note')\n")
+        with patch.multiple(
+            pipeline,
+            JOBNOTE_DIR=agent,
+            python_executable=lambda: sys.executable,
+        ):
+            outcome = pipeline.note(Path("posting.md"), update=True)
+
+        self.assertIn("--update", outcome.command)
+
+
+class DuplicateCheckTests(TempWork):
+    """The bridge asks agent_jobnote about existing notes; it never re-implements it."""
+
+    def stub(self, body: str) -> Path:
+        agent = Path(self._tmp.name) / "notes"
+        agent.mkdir(exist_ok=True)
+        (agent / "run.py").write_text(body, encoding="utf-8")
+        return agent
+
+    def test_find_existing_returns_the_strong_match(self):
+        agent = self.stub(
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'strong': True, 'match': {'path': 'n.md', 'score': 9}}))\n"
+        )
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            found = pipeline.find_existing("a posting")
+
+        self.assertEqual(found["path"], "n.md")
+        self.assertEqual(found["score"], 9)
+
+    def test_find_existing_returns_none_without_a_strong_match(self):
+        agent = self.stub(
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'strong': False, 'match': None, 'matches': []}))\n"
+        )
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            self.assertIsNone(pipeline.find_existing("a posting"))
+
+    def test_find_existing_never_raises_on_a_broken_probe(self):
+        agent = self.stub("raise SystemExit(9)\n")
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            self.assertIsNone(pipeline.find_existing("a posting"))
+
+        agent = self.stub("this is not python(\n")
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            self.assertIsNone(pipeline.find_existing("a posting"))
+
+    def test_find_existing_ignores_junk_before_the_json(self):
+        agent = self.stub(
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print('[warn] something')\n"
+            "print(json.dumps({'strong': True, 'match': {'path': 'n.md'}}))\n"
+        )
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            self.assertEqual(pipeline.find_existing("a posting")["path"], "n.md")
+
+    def test_duplicate_path_reads_the_exists_banner(self):
+        outcome = pipeline.RunOutcome("agent_jobnote", [], 0, 1.0, [])
+        outcome.output = ["EXISTS - 25 - Notes/x.md", "No note was written."]
+        self.assertEqual(pipeline.duplicate_path(outcome), "25 - Notes/x.md")
+
+    def test_duplicate_path_reads_the_model_line(self):
+        outcome = pipeline.RunOutcome("agent_jobnote", [], 0, 1.0, [])
+        outcome.output = ["ACTION: exists", "DUPLICATE: 25 - Notes/y.md"]
+        self.assertEqual(pipeline.duplicate_path(outcome), "25 - Notes/y.md")
+
+    def test_duplicate_path_ignores_none(self):
+        outcome = pipeline.RunOutcome("agent_jobnote", [], 0, 1.0, [])
+        outcome.output = ["DUPLICATE: NONE", "FILES: none"]
+        self.assertIsNone(pipeline.duplicate_path(outcome))
+
 
 class CliFlagTests(unittest.TestCase):
     def test_new_flags_parse(self):
@@ -363,6 +509,11 @@ class CliFlagTests(unittest.TestCase):
         args = main.build_parser().parse_args(["--review"])
         self.assertIsNone(args.posting_file)
         self.assertFalse(args.from_telegram)
+        self.assertFalse(args.update)
+
+    def test_update_flag_parses(self):
+        args = main.build_parser().parse_args(["--note", "7", "--update"])
+        self.assertTrue(args.update)
 
 
 class CliDispatchTests(unittest.TestCase):

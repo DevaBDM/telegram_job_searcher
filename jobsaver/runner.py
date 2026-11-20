@@ -1,4 +1,5 @@
-"""Telethon runner: read the configured channels, match, re-send to Saved Messages.
+"""Telethon runner: read the configured channels, match, record (and optionally
+re-send to Saved Messages).
 
 Where scanning starts (per chat, highest priority first)
 --------------------------------------------------------
@@ -521,9 +522,10 @@ class JobSaver:
                     log.debug("[%s] #%s excluded by %r", title, message.id, result.excluded_by)
                 continue
 
-            # With --replace-saved we intentionally re-send posts that are
-            # already in saved_messages; otherwise skip them.
-            if not self.cfg.runtime.replace_saved and self.cfg.runtime.save_to_telegram and self.store.was_saved(chat_id, message.id):
+            # Already recorded? Skip it, whether the match went to Saved
+            # Messages or only to the local review list. --replace-saved is the
+            # explicit opt-out.
+            if not self.cfg.runtime.replace_saved and self.store.was_saved(chat_id, message.id):
                 log.debug("[%s] #%s already saved, skipping", title, message.id)
                 continue
 
@@ -558,7 +560,7 @@ class JobSaver:
             deadline = extract_deadline(message.text)
             deadline_str = deadline.isoformat() if deadline else None
 
-            self.store.record_saved(
+            inserted = self.store.record_saved(
                 chat_id=chat_id,
                 chat_title=title,
                 message_id=message.id,
@@ -569,6 +571,9 @@ class JobSaver:
                 deadline=deadline_str,
                 replace=self.cfg.runtime.replace_saved,
             )
+            if not inserted:
+                log.debug("[%s] #%s was already recorded, skipping", title, message.id)
+                continue
             saved_count += 1
             deadline_tag = f" ⏰ deadline {deadline}" if deadline else ""
             safe_print(f"  ✓ {title} #{message.id} → {'Saved Messages' if self.cfg.runtime.save_to_telegram else 'local review list'} ({', '.join(result.keywords)}){deadline_tag}")
@@ -644,10 +649,15 @@ class JobSaver:
 
     async def run(self, once: bool = False) -> None:
         await self.connect()
-        mode = "DRY-RUN" if self.cfg.runtime.dry_run else self.cfg.saving.mode
+        if self.cfg.runtime.dry_run:
+            mode, destination = "DRY-RUN", "nothing (dry run)"
+        elif self.cfg.runtime.save_to_telegram:
+            mode, destination = self.cfg.saving.mode, self.cfg.saving.destination
+        else:
+            mode, destination = "local", "local review list (use --review)"
         safe_print(
             f"Watching {len(self.cfg.sources)} source(s) · saving mode: {mode} · "
-            f"destination: {self.cfg.saving.destination}"
+            f"destination: {destination}"
         )
         safe_print(f"Scan: {self.describe_scan()}")
         if not once:

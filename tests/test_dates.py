@@ -134,5 +134,21 @@ class ScanConfigTests(unittest.TestCase):
             self._load(text)
 
 
+class RuntimeDefaultsTests(unittest.TestCase):
+    def _load(self, text: str):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "config.yaml"
+        path.write_text(text, encoding="utf-8")
+        return load_config(path)
+
+    def test_matches_are_local_only_by_default(self):
+        self.assertFalse(self._load(SAMPLE).runtime.save_to_telegram)
+
+    def test_save_to_telegram_can_be_switched_on(self):
+        text = SAMPLE + "\nruntime:\n  save_to_telegram: true\n"
+        self.assertTrue(self._load(text).runtime.save_to_telegram)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

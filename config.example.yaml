@@ -121,6 +121,7 @@ runtime:
   max_messages_per_poll: 100     # max new posts handled per chat per cycle
   max_age_days: 14               # ignore posts older than this (0 = no limit)
   dry_run: false                 # true = print matches but save nothing
+  save_to_telegram: false        # false = record locally only (default); true = also send to Saved Messages
   replace_saved: false           # true = re-send posts already in Saved Messages (use with --from)
 
 storage:
