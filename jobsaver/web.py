@@ -1018,7 +1018,10 @@ def _run_agent_locked(
         else:
             applied = action == "note_applied"
             outcome = pipeline.note(
-                path, applied=applied, update=(action == "note_update")
+                path,
+                applied=applied,
+                update=(action == "note_update"),
+                update_if_exists=action in {"note", "note_applied"},
             )
             if outcome.ok and key:
                 notes = [

@@ -333,6 +333,7 @@ def note(
     applied: bool = False,
     today: str | None = None,
     update: bool = False,
+    update_if_exists: bool = False,
     extra: Sequence[str] = (),
 ) -> RunOutcome:
     """Run ``agent_jobnote/run.py``.
@@ -349,6 +350,8 @@ def note(
         command.append("--cover-letter")
     if update:
         command.append("--update")
+    if update_if_exists:
+        command.append("--update-if-exists")
     if today:
         command.extend(["--today", today])
     command.extend(extra)
@@ -360,6 +363,7 @@ def note(
             "agent_jobnote — vault note"
             + (" (applied)" if applied else "")
             + (" (update)" if update else "")
+            + (" (update if exists)" if update_if_exists else "")
         ),
     )
     return RunOutcome("agent_jobnote", list(command), code, seconds, changed, output=output)
