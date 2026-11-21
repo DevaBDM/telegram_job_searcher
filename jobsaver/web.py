@@ -26,7 +26,7 @@ is a button (and the same key still works on the page, outside a text field):
     j       = note only
     l       = letter only
     s       = show stored posting text
-    p       = jump to "paste a post"
+    p       = jump to the shared posting text box
     q       = pause the review
 """
 
@@ -113,6 +113,7 @@ dl.meta dt { color: #8f99a4; font-size: 13px; }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row form { display: inline; margin: 0; }
+.danger-actions { margin-left: 10px !important; padding-left: 12px; border-left: 2px solid #6b2b2b; }
 .telegram-text { background: #0f1216; border: 1px solid #262c33; border-radius: 8px;
   padding: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 8px 0 0; }
 .telegram-text a { overflow-wrap: anywhere; }
@@ -127,10 +128,48 @@ kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414
 .queue li { padding: 4px 0; border-bottom: 1px solid #22262c; }
 .queue li.current { color: #e6e8ea; }
 .keys { font-size: 12.5px; color: #8f99a4; }
+@media (max-width: 650px) {
+  header { padding: 10px 14px; gap: 10px; }
+  header form { margin-left: 0 !important; width: 100%; }
+  header form button { width: 100%; }
+  main { padding: 12px 12px 40px; }
+  .card { padding: 14px; }
+  .row { gap: 10px; }
+  .row > form { display: flex; }
+  button, .btn { min-height: 46px; padding: 11px 14px; }
+  .row button, .row .btn { flex: 1 1 auto; text-align: center; }
+  .danger-actions { margin-left: 0 !important; padding: 10px 0 0; border-left: 0; border-top: 2px solid #6b2b2b; flex-basis: 100%; }
+  .danger-actions button { width: 100%; }
+  input[type=search] { min-width: 0; width: 100%; }
+  dl.meta { grid-template-columns: 1fr; gap: 2px; }
+  dl.meta dd { margin-bottom: 8px; }
+  textarea { min-height: 180px; }
+}
 """
 
 SCRIPT = r"""
 (function () {
+  // POST/selection redirects are full document navigations. Keep the reader at
+  // the same position so actions don't throw them back to the top of the page.
+  history.scrollRestoration = "manual";
+  var scrollKey = "jobsaver-review-scroll";
+  try {
+    var saved = JSON.parse(sessionStorage.getItem(scrollKey) || "null");
+    if (saved && Date.now() - saved.at < 15000) window.scrollTo(0, saved.y);
+    sessionStorage.removeItem(scrollKey);
+  } catch (err) {}
+  var rememberScroll = function () {
+    try { sessionStorage.setItem(scrollKey, JSON.stringify({y: window.scrollY, at: Date.now()})); }
+    catch (err) {}
+  };
+  document.addEventListener("submit", function (e) {
+    if (e.target && e.target.method && e.target.method.toLowerCase() === "post") rememberScroll();
+  });
+  document.addEventListener("click", function (e) {
+    var link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!link || link.target === "_blank" || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    try { if (new URL(link.href, location.href).origin === location.origin) rememberScroll(); } catch (err) {}
+  });
   var auto = document.body.getAttribute("data-open") === "1";
   var open = document.getElementById("act-open");
   if (auto && open) {
@@ -169,10 +208,10 @@ SCRIPT = r"""
     });
   }
   var jump = document.getElementById("act-p");
-  var paste = document.getElementById("paste-post");
+  var paste = document.getElementById("posting-input");
   if (jump && paste) {
     jump.addEventListener("click", function () {
-      document.getElementById("paste-card").scrollIntoView({behavior: "smooth"});
+      paste.scrollIntoView({behavior: "smooth", block: "center"});
       paste.focus();
     });
   }
@@ -577,8 +616,8 @@ def render_review(
         archive_control = ""
     else:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger", confirm=confirm_del)
-            + _action_form(row_id, token, view, query, channel, action="delete", label="Trash (d)", button_id="act-d", kind="danger", confirm=confirm_del)
+            _action_form(row_id, token, view, query, channel, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions", confirm=confirm_del)
+            + _action_form(row_id, token, view, query, channel, action="delete", label="Trash (d)", button_id="act-d", kind="danger danger-actions", confirm=confirm_del)
         )
         archive_control = _action_form(row_id, token, view, query, channel, action=archive_action, label=archive_label, button_id="act-z")
 
@@ -695,42 +734,25 @@ def render_review(
 {telegram_content}
 
 <div class="card">
-  <strong>Apply / note — paste the FULL posting first</strong>
+  <strong>Posting text — one box for every action</strong>
   <p class="muted" style="margin:6px 0 10px">
     Telegram is usually only the teaser. Open (o), copy the listing, paste it
-    here, then <kbd>a</kbd> tailor, <kbd>l</kbd> letter only, or <kbd>j</kbd> note.
+    here. Note only never includes a cover letter; “Note as applied” explicitly
+    adds the current cover letter and marks the note as applied.
   </p>
   <form method="post" action="/job/{_e(row_id)}/run">
     {_hidden_filters(token, view, query, channel)}
-    <textarea name="posting" placeholder="paste the full posting here">{_e(posting)}</textarea>
+    <textarea id="posting-input" name="posting" placeholder="paste the full posting here">{_e(posting)}</textarea>
     <div class="row" style="margin-top:10px">
       <button class="primary" id="act-a" name="action" value="tailor">Apply — CV + letter (a)</button>
       <button id="act-l" name="action" value="letter">Letter only (l)</button>
       <button id="act-j" name="action" value="note">Note only (j)</button>
-      <button name="action" value="note_applied">Note as applied</button>
-      <button name="action" value="note_update">Update existing note</button>
+      <button name="action" value="note_applied">Note as applied + cover letter</button>
+      <button name="action" value="note_update">Update existing note (no letter)</button>
     </div>
   </form>
 </div>
 
-<div class="card" id="paste-card">
-  <strong>Paste a post (p)</strong>
-  <p class="muted" style="margin:6px 0 10px">
-    Not tied to this saved row — same as pressing p in the CLI. Tailor or note
-    whatever listing you paste.
-  </p>
-  <form method="post" action="/paste/run">
-    {_hidden_filters(token, view, query, channel)}
-    <input type="hidden" name="id" value="{_e(row_id)}">
-    <textarea id="paste-post" name="posting" placeholder="paste any posting"></textarea>
-    <div class="row" style="margin-top:10px">
-      <button class="primary" name="action" value="tailor">Tailor pasted post</button>
-      <button name="action" value="letter">Letter only</button>
-      <button name="action" value="note">Write note (researching)</button>
-      <button name="action" value="note_applied">Write note (applied)</button>
-    </div>
-  </form>
-</div>
 {artifacts}
 {upcoming_html}
 </section>{sidebar}</div>
