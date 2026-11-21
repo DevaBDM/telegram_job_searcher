@@ -802,7 +802,7 @@ async def cmd_review(
             while True:
                 try:
                     raw = input(
-                        "o/Enter=open  n=skip+open  >=next  x=delete+open  d=delete  q=quit\n"
+                        "o/Enter=open  n=skip+open  >=next  x=trash+open  d=trash  q=quit\n"
                         "z=archive+open  a=apply  j=note only  l=letter only  s=show text\n"
                         "p=paste a post   a/l/j ask for the FULL posting: open the link,\n"
                         "paste it, then a line with  EOF\n"
@@ -823,7 +823,7 @@ async def cmd_review(
                     break
                 if choice in ("x", "do", "d+o"):
                     saver.store.delete_saved(row["chat_id"], row["message_id"])
-                    safe_print("  deleted from the review list")
+                    safe_print("  moved to Trash (restore it in the web review)")
                     open_next = True
                     break
                 if choice == "z":
@@ -840,7 +840,7 @@ async def cmd_review(
                     break
                 if choice == "d":
                     saver.store.delete_saved(row["chat_id"], row["message_id"])
-                    safe_print("  deleted from the review list")
+                    safe_print("  moved to Trash (restore it in the web review)")
                     break
                 if choice == "q":
                     return 0

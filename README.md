@@ -395,8 +395,8 @@ Science`, …); `id=` is the row id to use with `--tailor` / `--note`.
 | `n` | skip this post but open the next one in Telegram Desktop |
 | `>` | next post (nothing opened, nothing deleted) |
 | `z` | archive this post and open the next one |
-| `x` | delete the current post and open the next one |
-| `d` | delete the current post |
+| `x` | move the current post to Trash and open the next one |
+| `d` | move the current post to Trash |
 | `q` | quit |
 | `a` `l` `j` `s` `p` | apply / letter-only / job note / show text / paste a post — see [From review to a tailored CV and a job note](#from-review-to-a-tailored-cv-and-a-job-note) |
 
@@ -421,6 +421,14 @@ list. `python main.py --stats` shows how many posts are archived.
 Archive is not a second database and not a separate file — it is one column on
 `saved_messages` — so `--tailor`, `--note` and the vault notes work exactly the
 same for an archived post.
+
+### Restore posts moved to Trash
+
+`x` and `d` move a post to Trash instead of permanently removing its record.
+The original link, matched rule, dates and other metadata stay in the database,
+and trashed posts remain deduplicated during later scans. Open `python main.py
+--web` and choose **Trash** to review and restore them. Restoring a post returns
+it to its previous active or archived state.
 
 ---
 

@@ -32,6 +32,8 @@ is a button (and the same key still works on the page, outside a text field):
 from __future__ import annotations
 
 import html
+import asyncio
+import logging
 import secrets
 import threading
 import time
@@ -45,6 +47,8 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 from . import pipeline
 from .config import AppConfig
 from .links import telegram_deep_link
+from . import runner as runner_module
+from .runner import JobSaver
 from .store import Store, from_db
 
 MAX_BODY_BYTES = 2_000_000
@@ -247,6 +251,10 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
   <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
   <span class="counts">{counts}</span>
   <span class="keys">null-first · same keys as <code>--review</code></span>
+  <form method="post" action="/fetch" style="margin-left:auto">
+    {_token_input(token)}
+    <button class="primary" type="submit">Fetch new jobs</button>
+  </form>
 </header>
 <main>{body}</main>
 <script>{SCRIPT}</script>
@@ -393,16 +401,19 @@ def render_review(
     channels: list[str],
     total_saved: int,
     total_archived: int,
+    total_trashed: int,
     message: str = "",
     error: str = "",
     paused: bool = False,
 ) -> bytes:
-    counts = f"{total_saved} saved · {total_archived} archived"
+    counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
     base_active = _review_query(token, view="active", query=query, channel=channel)
     base_archive = _review_query(token, view="archive", query=query, channel=channel)
+    base_trash = _review_query(token, view="trash", query=query, channel=channel)
     tabs = (
         f'<a class="btn" href="{_e(base_active)}">Active</a> '
-        f'<a class="btn" href="{_e(base_archive)}">Archive ({total_archived})</a>'
+        f'<a class="btn" href="{_e(base_archive)}">Archive ({total_archived})</a> '
+        f'<a class="btn" href="{_e(base_trash)}">Trash ({total_trashed})</a>'
     )
     search = f"""
 <form class="search" method="get" action="/">
@@ -431,6 +442,8 @@ def render_review(
         empty = (
             "Archive is empty — press Archive + open next (z) on a post in the active queue."
             if view == "archive"
+            else "Trash is empty — deleted jobs will be kept here so you can restore them."
+            if view == "trash"
             else "Nothing to review — run <code>python main.py --once</code>, or open Archive."
         )
         body = (
@@ -449,6 +462,7 @@ def render_review(
     link = _link(row)
     deep = telegram_deep_link(link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0)))
     archived = view == "archive"
+    trashed = view == "trash"
     archive_action = "restore_open" if archived else "archive_open"
     archive_label = "Restore + open next (z)" if archived else "Archive + open next (z)"
     open_href = deep or link or "#"
@@ -457,7 +471,19 @@ def render_review(
         if link and deep
         else ""
     )
-    confirm_del = "Delete this post permanently? The vault note is not touched."
+    confirm_del = "Move this post to Trash? You can restore it later."
+    if trashed:
+        delete_controls = (
+            _action_form(row_id, token, view, query, channel, action="restore_trash_open", label="Restore + open next", button_id="act-x")
+            + _action_form(row_id, token, view, query, channel, action="restore_trash", label="Restore", button_id="act-d")
+        )
+        archive_control = ""
+    else:
+        delete_controls = (
+            _action_form(row_id, token, view, query, channel, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger", confirm=confirm_del)
+            + _action_form(row_id, token, view, query, channel, action="delete", label="Trash (d)", button_id="act-d", kind="danger", confirm=confirm_del)
+        )
+        archive_control = _action_form(row_id, token, view, query, channel, action=archive_action, label=archive_label, button_id="act-z")
 
     actions = f"""
 <div class="row">
@@ -465,9 +491,8 @@ def render_review(
   {web_btn}
   {_action_form(row_id, token, view, query, channel, action="next_open", label="Skip + open next (n)", button_id="act-n")}
   {_action_form(row_id, token, view, query, channel, action="next", label="Next (>)", button_id="act-gt")}
-  {_action_form(row_id, token, view, query, channel, action="delete_open", label="Delete + open next (x)", button_id="act-x", kind="danger", confirm=confirm_del)}
-  {_action_form(row_id, token, view, query, channel, action="delete", label="Delete (d)", button_id="act-d", kind="danger", confirm=confirm_del)}
-  {_action_form(row_id, token, view, query, channel, action=archive_action, label=archive_label, button_id="act-z")}
+  {delete_controls}
+  {archive_control}
   <button type="button" id="act-s">Show text (s)</button>
   <button type="button" id="act-p">Paste a post (p)</button>
   <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, done=True))}">Quit (q)</a>
@@ -506,6 +531,11 @@ def render_review(
         artifacts = f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
 
     posted = _day(_value(row, "message_date")) or "unknown"
+    trashed_at = (
+        f'<dt>moved to Trash</dt><dd>{_e(_value(row, "deleted_at"))}</dd>'
+        if trashed
+        else ""
+    )
     job_items = []
     for item in jobs:
         item_id = _value(item, "id")
@@ -538,6 +568,7 @@ def render_review(
     <dt>matched rule</dt><dd>{_e(_value(row, "matched"))}</dd>
     <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
     <dt>posted</dt><dd>{_e(posted)}</dd>
+    {trashed_at}
     <dt>telegram</dt><dd>{f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>' if link else '(no stored link)'}</dd>
     <dt>row id</dt><dd><code>{_e(row_id)}</code> · message #{_e(_value(row, "message_id"))}</dd>
   </dl>
@@ -677,6 +708,7 @@ class _Run:
 
 
 AGENT_LOCK = threading.Lock()
+FETCH_LOCK = threading.Lock()
 
 
 def _capture_into(run: _Run, original: Any) -> Any:
@@ -721,6 +753,41 @@ def _run_agent(
 ) -> None:
     with AGENT_LOCK:
         _run_agent_locked(config, run, row, body, action)
+
+
+class _RunLogHandler(logging.Handler):
+    def __init__(self, run: _Run):
+        super().__init__(level=logging.INFO)
+        self.run = run
+        self.setFormatter(logging.Formatter("%(asctime)s  %(message)s", "%H:%M:%S"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        if record.name.startswith(("jobsaver", "telethon")):
+            self.run.add(self.format(record))
+
+
+def _run_fetch(config: AppConfig, run: _Run) -> None:
+    """Run the same checkpoint-aware scan as the CLI, for one pass."""
+    with FETCH_LOCK:
+        handler = _RunLogHandler(run)
+        root = logging.getLogger()
+        original_print = runner_module.safe_print
+        root.addHandler(handler)
+        runner_module.safe_print = _capture_into(run, original_print)
+        run.add("Starting one scan pass for new jobs…")
+        try:
+            asyncio.run(JobSaver(config).run(once=True))
+            run.ok = True
+            run.status = "done"
+            run.summary = "Fetch completed. Return to the review to see the refreshed job list."
+        except Exception as exc:  # noqa: BLE001 - keep the review server alive
+            run.error = str(exc)
+            run.status = "failed"
+            run.summary = f"Fetch failed: {exc}"
+            run.add(f"ERROR: {exc}")
+        finally:
+            runner_module.safe_print = original_print
+            root.removeHandler(handler)
 
 
 def _run_agent_locked(
@@ -807,6 +874,7 @@ class ReviewServer(ThreadingHTTPServer):
         self.runs: dict[str, _Run] = {}
         self.last_postings: dict[int, str] = {}
         self.runs_lock = threading.Lock()
+        self.fetch_run_id: str | None = None
 
 
 class ReviewHandler(BaseHTTPRequestHandler):
@@ -897,6 +965,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._start_run(path, form, token)
             elif method == "POST" and path == "/paste/run":
                 self._start_paste(form, token)
+            elif method == "POST" and path == "/fetch":
+                self._start_fetch(token)
             elif method == "GET" and path.startswith("/run/"):
                 self._show_run(path, token)
             else:
@@ -909,12 +979,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _channels(self, rows: list[Any]) -> list[str]:
         return sorted({str(_value(row, "chat_title")) for row in rows if _value(row, "chat_title")})
 
-    def _queue(self, view: str, query: str, channel: str) -> tuple[list[Any], int, int]:
+    def _queue(self, view: str, query: str, channel: str) -> tuple[list[Any], int, int, int]:
         with self._store() as store:
-            rows = list(store.review_jobs(null_first=True, archived=(view == "archive")))
+            rows = list(store.trash_jobs() if view == "trash" else store.review_jobs(null_first=True, archived=(view == "archive")))
             total_saved = store.count_saved()
             total_archived = store.count_archived()
-        return _filter_rows(rows, query=query, channel=channel), total_saved, total_archived
+            total_trashed = store.count_trashed()
+        return _filter_rows(rows, query=query, channel=channel), total_saved, total_archived, total_trashed
 
     def _pick(self, rows: list[Any], wanted: str) -> tuple[Optional[Any], int]:
         if not rows:
@@ -942,7 +1013,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         message: str = "",
         paused: bool = False,
     ) -> None:
-        rows, total_saved, total_archived = self._queue(view, query, channel)
+        rows, total_saved, total_archived, total_trashed = self._queue(view, query, channel)
         row, index = (None, 0) if paused else self._pick(rows, wanted_id)
         entry: Mapping[str, Any] = {}
         posting = ""
@@ -968,13 +1039,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             channels=self._channels(rows),
             total_saved=total_saved,
             total_archived=total_archived,
+            total_trashed=total_trashed,
             message=message,
             paused=paused,
         )
         self._send(200, body)
 
     def _review(self, params: Mapping[str, str], token: str) -> None:
-        view = "archive" if params.get("view") == "archive" else "active"
+        view = params.get("view") if params.get("view") in {"archive", "trash"} else "active"
         self._review_page(
             token,
             view=view,
@@ -992,7 +1064,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         except ValueError:
             return None
         with self._store() as store:
-            return store.get_saved(key)
+            return store.get_retained(key)
 
     def _show(self, path: str, params: Mapping[str, str], token: str) -> None:
         row_id = path[len("/job/") :]
@@ -1000,7 +1072,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._error_page(404, "That saved post no longer exists.", token)
             return
-        view = "archive" if _value(row, "archived_at", None) else "active"
+        view = "trash" if _value(row, "deleted_at", None) else ("archive" if _value(row, "archived_at", None) else "active")
         self._review_page(
             token,
             view=view,
@@ -1017,14 +1089,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._error_page(404, "That saved post no longer exists.", token)
             return
-        view = "archive" if form.get("view") == "archive" else "active"
+        view = form.get("view") if form.get("view") in {"archive", "trash"} else "active"
         query = form.get("q", "")
         channel = form.get("channel", "")
         action = form.get("action", "")
         current_id = int(row["id"])
-        rows, _, _ = self._queue(view, query, channel)
+        rows, _saved, _archived, _trashed = self._queue(view, query, channel)
         following = _next_id(rows, current_id)
-        open_next = action in {"next_open", "delete_open", "archive_open", "restore_open"}
+        open_next = action in {"next_open", "delete_open", "archive_open", "restore_open", "restore_trash_open"}
         message = ""
 
         with self._store() as store:
@@ -1036,7 +1108,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 message = "Restored to the review list."
             elif action in {"delete", "delete_open"}:
                 store.delete_saved(row["chat_id"], row["message_id"])
-                message = "Deleted from the database. The vault note, if any, was not touched."
+                message = "Moved to Trash. The job and its metadata are retained there."
+            elif action in {"restore_trash", "restore_trash_open"}:
+                store.restore_deleted(row["chat_id"], row["message_id"])
+                message = "Restored from Trash."
             elif action in {"next", "next_open"}:
                 message = ""
             else:
@@ -1107,6 +1182,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
             name=f"jobsaver-paste-{action}",
         )
         thread.start()
+        self._redirect(f"/run/{run.id}?t={quote(token)}")
+
+    def _start_fetch(self, token: str) -> None:
+        with self.server.runs_lock:
+            existing = self.server.runs.get(self.server.fetch_run_id or "")
+            if existing is not None and existing.status == "running":
+                self._redirect(f"/run/{existing.id}?t={quote(token)}")
+                return
+            run = _Run("fetch new jobs", None)
+            self.server.runs[run.id] = run
+            self.server.fetch_run_id = run.id
+        threading.Thread(
+            target=_run_fetch,
+            args=(self.server.config, run),
+            daemon=True,
+            name="jobsaver-fetch",
+        ).start()
         self._redirect(f"/run/{run.id}?t={quote(token)}")
 
     def _launch(

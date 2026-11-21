@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     link         TEXT,
     deadline     TEXT,
     archived_at  TEXT,
+    deleted_at   TEXT,
     saved_at     TEXT NOT NULL,
     UNIQUE (chat_id, message_id)
 );
@@ -92,6 +93,8 @@ class Store:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN deadline TEXT")
         if "archived_at" not in saved_columns:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN archived_at TEXT")
+        if "deleted_at" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN deleted_at TEXT")
 
     # ------------------------------------------------------------------ #
     def close(self) -> None:
@@ -240,12 +243,29 @@ class Store:
             return cursor.rowcount > 0
 
     def count_saved(self) -> int:
-        row = self._conn.execute("SELECT COUNT(*) AS n FROM saved_messages").fetchone()
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages WHERE deleted_at IS NULL"
+        ).fetchone()
         return int(row["n"]) if row else 0
 
     def delete_saved(self, chat_id: int, message_id: int) -> bool:
+        """Move a saved post to Trash while retaining its full record."""
         with self._cursor() as cursor:
-            cursor.execute("DELETE FROM saved_messages WHERE chat_id = ? AND message_id = ?", (chat_id, message_id))
+            cursor.execute(
+                "UPDATE saved_messages SET deleted_at = ? "
+                "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                (_now(), chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def restore_deleted(self, chat_id: int, message_id: int) -> bool:
+        """Restore a trashed post to its former active or archived state."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET deleted_at = NULL "
+                "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NOT NULL",
+                (chat_id, message_id),
+            )
             return cursor.rowcount > 0
 
     def archive_saved(self, chat_id: int, message_id: int, archived: bool = True) -> bool:
@@ -263,9 +283,25 @@ class Store:
 
     def count_archived(self) -> int:
         row = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM saved_messages WHERE archived_at IS NOT NULL"
+            "SELECT COUNT(*) AS n FROM saved_messages "
+            "WHERE archived_at IS NOT NULL AND deleted_at IS NULL"
         ).fetchone()
         return int(row["n"]) if row else 0
+
+    def count_trashed(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages WHERE deleted_at IS NOT NULL"
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def trash_jobs(self) -> list[sqlite3.Row]:
+        """Trashed posts, newest deletion first, with their original metadata."""
+        return list(
+            self._conn.execute(
+                "SELECT * FROM saved_messages WHERE deleted_at IS NOT NULL "
+                "ORDER BY deleted_at DESC, id DESC"
+            )
+        )
 
     def review_jobs(
         self, null_first: bool = False, archived: bool = False
@@ -284,9 +320,9 @@ class Store:
         review.
         """
         where = (
-            " WHERE archived_at IS NOT NULL"
+            " WHERE archived_at IS NOT NULL AND deleted_at IS NULL"
             if archived
-            else " WHERE archived_at IS NULL"
+            else " WHERE archived_at IS NULL AND deleted_at IS NULL"
         )
         if archived:
             order = " ORDER BY archived_at DESC, id DESC"
@@ -312,12 +348,18 @@ class Store:
     def recent_saved(self, limit: int = 10) -> list[sqlite3.Row]:
         return list(
             self._conn.execute(
-                "SELECT * FROM saved_messages ORDER BY id DESC LIMIT ?", (limit,)
+                "SELECT * FROM saved_messages WHERE deleted_at IS NULL ORDER BY id DESC LIMIT ?", (limit,)
             ).fetchall()
         )
 
     def get_saved(self, row_id: int) -> Optional[sqlite3.Row]:
-        """One saved post by its database id (the id shown by --review)."""
+        """One reviewable post by database id, including active and archived rows."""
+        return self._conn.execute(
+            "SELECT * FROM saved_messages WHERE id = ? AND deleted_at IS NULL", (row_id,)
+        ).fetchone()
+
+    def get_retained(self, row_id: int) -> Optional[sqlite3.Row]:
+        """One retained record by id, including a row currently in Trash."""
         return self._conn.execute(
             "SELECT * FROM saved_messages WHERE id = ?", (row_id,)
         ).fetchone()

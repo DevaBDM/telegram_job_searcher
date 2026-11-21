@@ -648,21 +648,21 @@ class JobSaver:
         return to_date <= datetime.now(timezone.utc)
 
     async def run(self, once: bool = False) -> None:
-        await self.connect()
-        if self.cfg.runtime.dry_run:
-            mode, destination = "DRY-RUN", "nothing (dry run)"
-        elif self.cfg.runtime.save_to_telegram:
-            mode, destination = self.cfg.saving.mode, self.cfg.saving.destination
-        else:
-            mode, destination = "local", "local review list (use --review)"
-        safe_print(
-            f"Watching {len(self.cfg.sources)} source(s) · saving mode: {mode} · "
-            f"destination: {destination}"
-        )
-        safe_print(f"Scan: {self.describe_scan()}")
-        if not once:
-            safe_print(f"Polling every {self.cfg.runtime.poll_interval_seconds}s. Press Ctrl+C to stop.\n")
         try:
+            await self.connect()
+            if self.cfg.runtime.dry_run:
+                mode, destination = "DRY-RUN", "nothing (dry run)"
+            elif self.cfg.runtime.save_to_telegram:
+                mode, destination = self.cfg.saving.mode, self.cfg.saving.destination
+            else:
+                mode, destination = "local", "local review list (use --review)"
+            safe_print(
+                f"Watching {len(self.cfg.sources)} source(s) · saving mode: {mode} · "
+                f"destination: {destination}"
+            )
+            safe_print(f"Scan: {self.describe_scan()}")
+            if not once:
+                safe_print(f"Polling every {self.cfg.runtime.poll_interval_seconds}s. Press Ctrl+C to stop.\n")
             while True:
                 started = datetime.now()
                 saved = await self.scan_cycle()
