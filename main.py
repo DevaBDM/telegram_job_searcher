@@ -8,6 +8,7 @@ Usage
     python main.py                             # run forever, polling for new posts
     python main.py --once                      # single pass, then exit
     python main.py --save --once               # ...and also send each match to Saved Messages
+    python main.py --web                       # local review UI (same walk as --review --null-first)
 
     # manage the lists in config.yaml from the terminal
     python main.py --sources                   # show the watched channels
@@ -68,7 +69,8 @@ from urllib.parse import urlparse
 from jobsaver.config import AppConfig, ConfigError, load_config, parse_when
 from jobsaver.configfile import ConfigFileError, read_list, write_list
 from jobsaver.console import configure_output, safe_print
-from jobsaver import pipeline
+from jobsaver import pipeline, web
+from jobsaver.links import telegram_deep_link
 from jobsaver.runner import JobSaver
 from jobsaver.store import Store, from_db
 
@@ -238,36 +240,7 @@ async def cmd_run(config: AppConfig, once: bool) -> int:
     return 0
 
 
-_TELEGRAM_HOSTS = {"t.me", "telegram.me", "telegram.dog"}
-
-
-def telegram_deep_link(link: str | None, chat_id: int, message_id: int) -> str | None:
-    """Turn a stored t.me link (or chat/message pair) into a ``tg://`` deep link.
-
-    Public channel post:  ``tg://resolve?domain=<username>&post=<message_id>``
-    Private channel post: ``tg://privatepost?channel=<internal_id>&post=<message_id>``
-
-    Telegram Desktop opens these straight at the post.  ``None`` means we could
-    not build a link (no stored link and no usable chat id).
-    """
-    if link:
-        parsed = urlparse(link)
-        if parsed.netloc.lower() in _TELEGRAM_HOSTS:
-            parts = [part for part in parsed.path.split("/") if part]
-            if len(parts) >= 3 and parts[0].lower() == "c":
-                return f"tg://privatepost?channel={parts[1]}&post={parts[2]}"
-            if len(parts) >= 2:
-                return f"tg://resolve?domain={parts[0]}&post={parts[1]}"
-
-    # Fall back to the stored (chat_id, message_id) when there is no link.
-    raw = str(chat_id)
-    if raw.startswith("-100"):
-        return f"tg://privatepost?channel={raw[4:]}&post={message_id}"
-    if raw.startswith("-"):
-        return f"tg://openmessage?chat_id={raw}&message_id={message_id}"
-    return None
-
-
+# Re-exported so `from main import telegram_deep_link` keeps working.
 def open_in_telegram(url: str) -> bool:
     """Hand a ``tg://`` URL to the installed Telegram desktop client."""
     try:
@@ -946,6 +919,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-save", dest="save_to_telegram", action="store_false", default=None, help="record matches locally without sending them to Saved Messages (default)")
     parser.add_argument("--save", dest="save_to_telegram", action="store_true", help="also send every match to Saved Messages")
     parser.add_argument("--review", action="store_true", help="review saved posts in deadline order; Enter/o opens the post, n skips to the next one, x deletes it, z archives it, a tailors it, j writes the note")
+    parser.add_argument("--web", action="store_true", help="open a local review UI in the browser (same walk and keys as --review --null-first)")
+    parser.add_argument("--web-port", type=int, default=8765, metavar="PORT", help="with --web: port on 127.0.0.1 (default 8765)")
+    parser.add_argument("--web-no-browser", dest="web_browser", action="store_false", default=True, help="with --web: do not open the browser automatically")
     parser.add_argument("--archive", action="store_true", help="walk the archived posts instead of the normal review (z on a post archives it, z again restores it); implies --review")
     parser.add_argument("--null-first", action="store_true", help="with --review: start with posts that have no detected deadline (oldest posted first)")
 
@@ -1193,7 +1169,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Configuration error:\n{exc}", file=sys.stderr)
             return 2
         if not any((args.once, args.dry_run, args.stats, args.checkpoint, args.chats, args.review,
-                    args.tailor is not None, args.note is not None, args.pipeline_check)):
+                    args.web, args.tailor is not None, args.note is not None, args.pipeline_check)):
             return 0
 
     try:
@@ -1212,7 +1188,7 @@ def main(argv: list[str] | None = None) -> int:
             f"Cleared scan progress for {cleared} chat(s). "
             "Saved-message history kept (nothing will be duplicated)."
         )
-        if not any((args.once, args.stats, args.checkpoint, args.review, args.archive)):
+        if not any((args.once, args.stats, args.checkpoint, args.review, args.archive, args.web)):
             return 0
 
     try:
@@ -1224,6 +1200,12 @@ def main(argv: list[str] | None = None) -> int:
             cmd_checkpoints(config)
         elif args.stats:
             cmd_stats(config)
+        elif args.web:
+            return web.serve(
+                config,
+                port=args.web_port,
+                open_browser=args.web_browser,
+            )
         elif args.pipeline_check:
             pipeline.describe_health()
         elif args.tailor is not None:

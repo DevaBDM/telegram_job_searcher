@@ -1,0 +1,1175 @@
+"""Local web UI for the saved jobs (standard library only).
+
+Start it with ``python main.py --web``.  It binds to 127.0.0.1, prints a URL
+carrying a random token, and every request must present that token, so nothing
+else on the machine (or a page in another tab) can drive it: no FastAPI, no
+build step, no JavaScript framework, no extra dependency.
+
+What the pages do
+-----------------
+    * ``/``            one-at-a-time review, same walk as
+                       ``python main.py --review --null-first``
+    * ``/job/<id>``    the same review card for that saved post
+    * ``/run/<id>``    live output of an agent_tailer / agent_jobnote run
+
+The queue is the same data the CLI uses (``jobsaver.sqlite3``).  Each CLI key
+is a button (and the same key still works on the page, outside a text field):
+
+    o/Enter = open in Telegram
+    n       = skip + open the next post
+    >       = next (do not open)
+    x       = delete + open next
+    d       = delete, then next
+    z       = archive + open next  (restore, when walking the archive)
+    a       = tailor CV + letter
+    j       = note only
+    l       = letter only
+    s       = show stored posting text
+    p       = jump to "paste a post"
+    q       = pause the review
+"""
+
+from __future__ import annotations
+
+import html
+import secrets
+import threading
+import time
+import webbrowser
+from datetime import date
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Mapping, Optional
+from urllib.parse import parse_qs, quote, urlencode, urlparse
+
+from . import pipeline
+from .config import AppConfig
+from .links import telegram_deep_link
+from .store import Store, from_db
+
+MAX_BODY_BYTES = 2_000_000
+NOTES_PREFIX = "25 - Opportunities Pipeline/Jobs & Internships/"
+SHOW_LINES = 60
+
+CSS = """
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #14161a; color: #e6e8ea;
+       font: 15px/1.5 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
+a { color: #7cc4ff; text-decoration: none; }
+a:hover { text-decoration: underline; }
+header { position: sticky; top: 0; z-index: 2; background: #1b1e23;
+         border-bottom: 1px solid #2a2f36; padding: 10px 24px;
+         display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+header .counts { color: #9aa4af; font-size: 13px; }
+main { max-width: 980px; margin: 0 auto; padding: 18px 24px 60px; }
+.review-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; align-items: start; }
+.job-list { position: sticky; top: 66px; max-height: calc(100vh - 86px); overflow: auto; }
+.job-list .queue { margin-top: 10px; }
+.job-list li { padding: 8px 7px; }
+.job-list li.current { background: #223042; border-radius: 6px; }
+.job-list a { display: block; }
+@media (max-width: 850px) { .review-layout { grid-template-columns: 1fr; } .job-list { position: static; max-height: 340px; } }
+form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
+input[type=search], select, textarea {
+  background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
+  border-radius: 6px; padding: 7px 10px; font: inherit; }
+input[type=search] { min-width: 220px; }
+textarea { width: 100%; min-height: 220px; font-family: ui-monospace, Consolas, monospace;
+           font-size: 13px; }
+button, .btn { background: #262b33; color: #e6e8ea; border: 1px solid #39414b;
+  border-radius: 6px; padding: 6px 11px; font: inherit; cursor: pointer;
+  display: inline-block; line-height: 1.2; }
+button:hover, .btn:hover { background: #303743; text-decoration: none; }
+button.primary, a.btn.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+button.primary:hover, a.btn.primary:hover { background: #2a7cf5; }
+button.danger { border-color: #6b2b2b; color: #ffb4b4; }
+button.danger:hover { background: #4a2020; }
+.channel { font-weight: 600; font-size: 18px; }
+.sub { color: #8f99a4; font-size: 12.5px; }
+.chip { display: inline-block; font-size: 11.5px; padding: 1px 7px; margin-left: 6px;
+        border-radius: 999px; background: #223042; color: #9fc7f5; border: 1px solid #2c435c; }
+.chip.ok { background: #1e3a2a; color: #a6e3b8; border-color: #2c5a3f; }
+.chip.warn { background: #3a2f1e; color: #e6cf9a; border-color: #5a4a2c; }
+.expired { color: #ff9b9b; }
+.soon { color: #ffd28a; }
+.none { color: #7d8792; }
+.empty { padding: 40px; text-align: center; color: #8f99a4; border: 1px dashed #2f353d;
+         border-radius: 10px; }
+.card { background: #191d22; border: 1px solid #262c33; border-radius: 10px;
+        padding: 16px 18px; margin-bottom: 16px; }
+dl.meta { display: grid; grid-template-columns: 130px 1fr; gap: 6px 14px; margin: 0; }
+dl.meta dt { color: #8f99a4; font-size: 13px; }
+dl.meta dd { margin: 0; overflow-wrap: anywhere; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row form { display: inline; margin: 0; }
+pre.log, pre.show { background: #0f1216; border: 1px solid #262c33; border-radius: 8px;
+          padding: 12px; max-height: 40vh; overflow: auto; white-space: pre-wrap;
+          font: 12.5px/1.45 ui-monospace, Consolas, monospace; margin: 0; }
+.muted { color: #8f99a4; }
+kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414b;
+      border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: #c5ccd4; }
+.hint { font-size: 12.5px; color: #8f99a4; margin: 10px 0 0; }
+.queue { list-style: none; padding: 0; margin: 8px 0 0; }
+.queue li { padding: 4px 0; border-bottom: 1px solid #22262c; }
+.queue li.current { color: #e6e8ea; }
+.keys { font-size: 12.5px; color: #8f99a4; }
+"""
+
+SCRIPT = r"""
+(function () {
+  var auto = document.body.getAttribute("data-open") === "1";
+  var open = document.getElementById("act-open");
+  if (auto && open) {
+    open.click();
+    try {
+      var u = new URL(location.href);
+      u.searchParams.delete("open");
+      history.replaceState({}, "", u);
+    } catch (err) {}
+  }
+  var show = document.getElementById("act-s");
+  var block = document.getElementById("show-text");
+  if (show && block) {
+    show.addEventListener("click", function () {
+      var on = block.hasAttribute("hidden");
+      if (on) block.removeAttribute("hidden");
+      else block.setAttribute("hidden", "");
+      show.textContent = on ? "Hide text (s)" : "Show text (s)";
+    });
+  }
+  var jump = document.getElementById("act-p");
+  var paste = document.getElementById("paste-post");
+  if (jump && paste) {
+    jump.addEventListener("click", function () {
+      document.getElementById("paste-card").scrollIntoView({behavior: "smooth"});
+      paste.focus();
+    });
+  }
+  document.addEventListener("keydown", function (e) {
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
+    var tag = (e.target && e.target.tagName) || "";
+    if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return;
+    var map = {
+      o: "act-open", O: "act-open", Enter: "act-open",
+      n: "act-n", N: "act-n",
+      ">": "act-gt",
+      x: "act-x", X: "act-x",
+      d: "act-d", D: "act-d",
+      z: "act-z", Z: "act-z",
+      a: "act-a", A: "act-a",
+      j: "act-j", J: "act-j",
+      l: "act-l", L: "act-l",
+      s: "act-s", S: "act-s",
+      p: "act-p", P: "act-p",
+      q: "act-q", Q: "act-q"
+    };
+    var id = map[e.key];
+    if (!id) return;
+    var el = document.getElementById(id);
+    if (!el) return;
+    e.preventDefault();
+    el.click();
+  });
+})();
+"""
+
+
+# --------------------------------------------------------------------------- #
+# Small rendering helpers
+# --------------------------------------------------------------------------- #
+def _e(value: Any) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def _value(row: Mapping[str, Any], key: str, default: Any = "") -> Any:
+    try:
+        value = row[key]
+    except (KeyError, IndexError, TypeError):
+        return default
+    return default if value is None else value
+
+
+def _day(value: Any) -> str:
+    moment = from_db(value) if isinstance(value, str) else None
+    if moment is None:
+        return ""
+    return moment.astimezone().date().isoformat()
+
+
+def _link(row: Mapping[str, Any]) -> Optional[str]:
+    link = _value(row, "link")
+    if link:
+        return str(link)
+    raw = str(_value(row, "chat_id"))
+    if raw.startswith("-100"):
+        return f"https://t.me/c/{raw[4:]}/{_value(row, 'message_id')}"
+    return None
+
+
+def _deadline_cell(value: Any) -> str:
+    if not value:
+        return '<span class="none">unknown</span>'
+    text = str(value)
+    try:
+        when = date.fromisoformat(text[:10])
+    except ValueError:
+        return _e(text)
+    today = date.today()
+    if when < today:
+        return f'<span class="expired">{_e(text)}</span>'
+    if (when - today).days <= 3:
+        return f'<span class="soon">{_e(text)}</span>'
+    return _e(text)
+
+
+def _badges(entry: Mapping[str, Any]) -> str:
+    chips = []
+    if entry.get("tailored"):
+        chips.append('<span class="chip ok">tailored</span>')
+    if entry.get("note"):
+        chips.append('<span class="chip ok">noted</span>')
+    if entry.get("applied"):
+        chips.append('<span class="chip ok">applied</span>')
+    if entry.get("duplicate"):
+        chips.append('<span class="chip warn">in vault</span>')
+    return "".join(chips)
+
+
+def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False) -> bytes:
+    document = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{_e(title)}</title><style>{CSS}</style></head>
+<body data-open="{'1' if auto_open else '0'}">
+<header>
+  <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
+  <span class="counts">{counts}</span>
+  <span class="keys">null-first · same keys as <code>--review</code></span>
+</header>
+<main>{body}</main>
+<script>{SCRIPT}</script>
+</body></html>
+"""
+    return document.encode("utf-8")
+
+
+def _token_input(token: str) -> str:
+    return f'<input type="hidden" name="t" value="{_e(token)}">'
+
+
+def _filter_rows(rows: list[Any], *, query: str, channel: str) -> list[Any]:
+    filtered = list(rows)
+    if channel:
+        filtered = [r for r in filtered if str(_value(r, "chat_title")) == channel]
+    if query:
+        needle = query.lower()
+        filtered = [
+            r
+            for r in filtered
+            if needle
+            in " ".join(
+                str(_value(r, key))
+                for key in ("chat_title", "matched", "deadline", "message_date", "link")
+            ).lower()
+        ]
+    return filtered
+
+
+def _next_id(rows: list[Any], current_id: int) -> Optional[int]:
+    ids = [int(_value(r, "id", 0)) for r in rows]
+    try:
+        index = ids.index(current_id)
+    except ValueError:
+        return ids[0] if ids else None
+    if index + 1 < len(ids):
+        return ids[index + 1]
+    return None
+
+
+def _review_query(
+    token: str,
+    *,
+    view: str,
+    query: str = "",
+    channel: str = "",
+    row_id: Any = None,
+    open_next: bool = False,
+    done: bool = False,
+) -> str:
+    params: dict[str, Any] = {"t": token, "view": view}
+    if query:
+        params["q"] = query
+    if channel:
+        params["channel"] = channel
+    if row_id is not None:
+        params["id"] = row_id
+    if open_next:
+        params["open"] = "1"
+    if done:
+        params["done"] = "1"
+    return "/?" + urlencode(params)
+
+
+def _posting_preview(text: str) -> str:
+    if not text.strip():
+        return "(no stored posting text — open the Telegram post and paste the full listing below)"
+    lines = text.splitlines()
+    body = "\n".join(lines[:SHOW_LINES])
+    if len(lines) > SHOW_LINES:
+        body += "\n… (truncated)"
+    return body
+
+
+def _posting_text(row: Mapping[str, Any], entry: Mapping[str, Any], last: str) -> str:
+    """Best text for the textarea: what was pasted, else the recorded file."""
+    if last:
+        return last
+    recorded = entry.get("posting")
+    if recorded:
+        path = Path(recorded)
+        if not path.is_absolute():
+            path = pipeline.VAULT_ROOT / recorded
+        try:
+            return pipeline.read_posting(path)
+        except OSError:
+            return ""
+    return ""
+
+
+def _hidden_filters(token: str, view: str, query: str, channel: str) -> str:
+    extra = ""
+    if query:
+        extra += f'<input type="hidden" name="q" value="{_e(query)}">'
+    if channel:
+        extra += f'<input type="hidden" name="channel" value="{_e(channel)}">'
+    return (
+        f"{_token_input(token)}"
+        f'<input type="hidden" name="view" value="{_e(view)}">'
+        f"{extra}"
+    )
+
+
+def _action_form(
+    row_id: Any,
+    token: str,
+    view: str,
+    query: str,
+    channel: str,
+    *,
+    action: str,
+    label: str,
+    button_id: str,
+    kind: str = "",
+    confirm: str = "",
+) -> str:
+    extra = f' class="{kind}"' if kind else ""
+    onsubmit = f' onsubmit="return confirm(\'{_e(confirm)}\')"' if confirm else ""
+    return f"""
+<form method="post" action="/job/{_e(row_id)}/action"{onsubmit}>
+  {_hidden_filters(token, view, query, channel)}
+  <button{extra} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
+</form>"""
+
+
+# --------------------------------------------------------------------------- #
+# Pages
+# --------------------------------------------------------------------------- #
+def render_review(
+    row: Optional[Mapping[str, Any]],
+    *,
+    token: str,
+    view: str,
+    query: str,
+    channel: str,
+    index: int,
+    total: int,
+    upcoming: list[Any],
+    jobs: list[Any],
+    entry: Mapping[str, Any],
+    posting: str,
+    auto_open: bool,
+    channels: list[str],
+    total_saved: int,
+    total_archived: int,
+    message: str = "",
+    error: str = "",
+    paused: bool = False,
+) -> bytes:
+    counts = f"{total_saved} saved · {total_archived} archived"
+    base_active = _review_query(token, view="active", query=query, channel=channel)
+    base_archive = _review_query(token, view="archive", query=query, channel=channel)
+    tabs = (
+        f'<a class="btn" href="{_e(base_active)}">Active</a> '
+        f'<a class="btn" href="{_e(base_archive)}">Archive ({total_archived})</a>'
+    )
+    search = f"""
+<form class="search" method="get" action="/">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="{_e(view)}">
+  <input type="search" name="q" value="{_e(query)}" placeholder="filter channel, rule, deadline…">
+  <select name="channel">
+    <option value="">all channels</option>
+    {''.join(f'<option value="{_e(c)}"{" selected" if c == channel else ""}>{_e(c)}</option>' for c in channels)}
+  </select>
+  <button class="primary" type="submit">Filter queue</button>
+</form>
+"""
+
+    if paused:
+        resume = _review_query(token, view=view, query=query, channel=channel)
+        note = message or "Review paused (q)."
+        body = (
+            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}'
+            f'<div class="empty"><p>{_e(note)}</p>'
+            f'<p><a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
+        )
+        return _layout("JobSaver review", body, token=token, counts=counts)
+
+    if row is None:
+        empty = (
+            "Archive is empty — press Archive + open next (z) on a post in the active queue."
+            if view == "archive"
+            else "Nothing to review — run <code>python main.py --once</code>, or open Archive."
+        )
+        body = (
+            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}'
+            f'<div class="empty">{empty}</div>'
+        )
+        return _layout("JobSaver review", body, token=token, counts=counts)
+
+    notice = ""
+    if error:
+        notice = f'<div class="card" style="border-color:#6b2b2b;color:#ffb4b4">{_e(error)}</div>'
+    elif message:
+        notice = f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
+
+    row_id = _value(row, "id")
+    link = _link(row)
+    deep = telegram_deep_link(link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0)))
+    archived = view == "archive"
+    archive_action = "restore_open" if archived else "archive_open"
+    archive_label = "Restore + open next (z)" if archived else "Archive + open next (z)"
+    open_href = deep or link or "#"
+    web_btn = (
+        f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
+        if link and deep
+        else ""
+    )
+    confirm_del = "Delete this post permanently? The vault note is not touched."
+
+    actions = f"""
+<div class="row">
+  <a class="btn primary" id="act-open" href="{_e(open_href)}">Open (o / Enter)</a>
+  {web_btn}
+  {_action_form(row_id, token, view, query, channel, action="next_open", label="Skip + open next (n)", button_id="act-n")}
+  {_action_form(row_id, token, view, query, channel, action="next", label="Next (>)", button_id="act-gt")}
+  {_action_form(row_id, token, view, query, channel, action="delete_open", label="Delete + open next (x)", button_id="act-x", kind="danger", confirm=confirm_del)}
+  {_action_form(row_id, token, view, query, channel, action="delete", label="Delete (d)", button_id="act-d", kind="danger", confirm=confirm_del)}
+  {_action_form(row_id, token, view, query, channel, action=archive_action, label=archive_label, button_id="act-z")}
+  <button type="button" id="act-s">Show text (s)</button>
+  <button type="button" id="act-p">Paste a post (p)</button>
+  <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, done=True))}">Quit (q)</a>
+</div>
+<p class="hint">
+  Same walk as <code>--review --null-first</code>: posts with no deadline first
+  (oldest posted first), then dated posts by deadline.
+  Keys work anywhere except inside a text field.
+</p>
+"""
+
+    preview = _posting_preview(posting)
+    show_block = f'<pre class="show" id="show-text" hidden>{_e(preview)}</pre>'
+
+    upcoming_html = ""
+    if upcoming:
+        items = []
+        for item in upcoming[:8]:
+            item_id = _value(item, "id")
+            href = _review_query(
+                token, view=view, query=query, channel=channel, row_id=item_id
+            )
+            items.append(
+                f'<li><a href="{_e(href)}">{_e(_value(item, "chat_title"))}</a>'
+                f' <span class="sub">deadline={_e(_value(item, "deadline") or "unknown")} · '
+                f"id={_e(item_id)}</span></li>"
+            )
+        upcoming_html = (
+            '<div class="card"><strong>Up next</strong>'
+            f'<ul class="queue">{"".join(items)}</ul></div>'
+        )
+
+    artifacts = ""
+    if entry.get("artifacts"):
+        items = "".join(f"<li><code>{_e(item)}</code></li>" for item in entry["artifacts"])
+        artifacts = f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
+
+    posted = _day(_value(row, "message_date")) or "unknown"
+    job_items = []
+    for item in jobs:
+        item_id = _value(item, "id")
+        href = _review_query(token, view=view, query=query, channel=channel, row_id=item_id)
+        current = " current" if str(item_id) == str(row_id) else ""
+        title = _value(item, "matched") or _value(item, "chat_title") or f"Job {item_id}"
+        job_items.append(
+            f'<li class="{current.strip()}"><a href="{_e(href)}">{_e(title)}</a>'
+            f'<span class="sub">{_e(_value(item, "chat_title"))} · '
+            f'deadline={_e(_value(item, "deadline") or "unknown")}</span></li>'
+        )
+    sidebar = (
+        '<aside class="card job-list"><strong>Jobs in this view</strong>'
+        f'<span class="sub"> {len(jobs)} jobs · select one to review</span>'
+        f'<ul class="queue">{"".join(job_items)}</ul></aside>'
+    )
+    body = f"""
+<div class="review-layout"><section>
+<div class="row" style="margin-bottom:14px">{tabs}
+  <span class="muted">[{index}/{total}] · id={_e(row_id)}</span>
+</div>
+{search}
+{notice}
+<div class="card">
+  <div class="row">
+    <span class="channel">{_e(_value(row, "chat_title"))}</span>
+    {_badges(entry)}
+  </div>
+  <dl class="meta" style="margin-top:12px">
+    <dt>matched rule</dt><dd>{_e(_value(row, "matched"))}</dd>
+    <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
+    <dt>posted</dt><dd>{_e(posted)}</dd>
+    <dt>telegram</dt><dd>{f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>' if link else '(no stored link)'}</dd>
+    <dt>row id</dt><dd><code>{_e(row_id)}</code> · message #{_e(_value(row, "message_id"))}</dd>
+  </dl>
+  <div style="margin-top:14px">{actions}</div>
+  {show_block}
+</div>
+
+<div class="card">
+  <strong>Apply / note — paste the FULL posting first</strong>
+  <p class="muted" style="margin:6px 0 10px">
+    Telegram is usually only the teaser. Open (o), copy the listing, paste it
+    here, then <kbd>a</kbd> tailor, <kbd>l</kbd> letter only, or <kbd>j</kbd> note.
+  </p>
+  <form method="post" action="/job/{_e(row_id)}/run">
+    {_hidden_filters(token, view, query, channel)}
+    <textarea name="posting" placeholder="paste the full posting here">{_e(posting)}</textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" id="act-a" name="action" value="tailor">Apply — CV + letter (a)</button>
+      <button id="act-l" name="action" value="letter">Letter only (l)</button>
+      <button id="act-j" name="action" value="note">Note only (j)</button>
+      <button name="action" value="note_applied">Note as applied</button>
+      <button name="action" value="note_update">Update existing note</button>
+    </div>
+  </form>
+</div>
+
+<div class="card" id="paste-card">
+  <strong>Paste a post (p)</strong>
+  <p class="muted" style="margin:6px 0 10px">
+    Not tied to this saved row — same as pressing p in the CLI. Tailor or note
+    whatever listing you paste.
+  </p>
+  <form method="post" action="/paste/run">
+    {_hidden_filters(token, view, query, channel)}
+    <input type="hidden" name="id" value="{_e(row_id)}">
+    <textarea id="paste-post" name="posting" placeholder="paste any posting"></textarea>
+    <div class="row" style="margin-top:10px">
+      <button class="primary" name="action" value="tailor">Tailor pasted post</button>
+      <button name="action" value="letter">Letter only</button>
+      <button name="action" value="note">Write note (researching)</button>
+      <button name="action" value="note_applied">Write note (applied)</button>
+    </div>
+  </form>
+</div>
+{artifacts}
+{upcoming_html}
+</section>{sidebar}</div>
+"""
+    return _layout(
+        f"[{index}/{total}] {_value(row, 'chat_title')} · JobSaver",
+        body,
+        token=token,
+        counts=counts,
+        auto_open=auto_open and bool(deep or link),
+    )
+
+
+def render_run(run: Mapping[str, Any], *, token: str, row_id: Any, view: str = "active") -> bytes:
+    status = run["status"]
+    lines = "\n".join(run["lines"][-400:])
+    elapsed = run.get("seconds")
+    if status == "running":
+        refresh = '<meta http-equiv="refresh" content="2">'
+        heading = f"Running {_e(run['kind'])}… ({elapsed:.0f}s)" if elapsed else f"Running {_e(run['kind'])}…"
+        result = ""
+    else:
+        refresh = ""
+        heading = f"Finished — {_e(run['kind'])}"
+        color = "#a6e3b8" if run.get("ok") else "#ffb4b4"
+        summary = run.get("summary") or ""
+        changed = run.get("changed") or []
+        items = "".join(f"<li><code>{_e(item)}</code></li>" for item in changed)
+        result = (
+            f'<div class="card" style="border-color:{color};color:{color}">{_e(summary)}</div>'
+            + (f'<div class="card"><strong>Files written or changed</strong><ul>{items}</ul></div>' if items else "")
+        )
+
+    back = _review_query(token, view=view, row_id=row_id) if row_id else f"/?t={quote(token)}"
+    body = f"""
+{refresh}
+<p class="muted"><a href="{back}">← back to the review</a></p>
+<h2 style="font-size:16px;margin:8px 0 12px">{heading}</h2>
+{result}
+<pre class="log">{_e(lines) or '(no output yet)'}</pre>
+<div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
+"""
+    return _layout("Agent run · JobSaver", body, token=token)
+
+
+def render_message(title: str, text: str, *, token: str, status: str = "ok") -> bytes:
+    body = (
+        f'<div class="card"><strong>{_e(title)}</strong>'
+        f'<p class="muted">{_e(text)}</p>'
+        f'<p><a class="btn" href="/?{urlencode({"t": token})}">Back to the review</a></p></div>'
+    )
+    return _layout(title, body, token=token)
+
+
+# --------------------------------------------------------------------------- #
+# Agent runs
+# --------------------------------------------------------------------------- #
+class _Run:
+    """One agent run: its output lines, its status, and what it produced."""
+
+    def __init__(self, kind: str, row_id: Any):
+        self.id = secrets.token_urlsafe(8)
+        self.kind = kind
+        self.row_id = row_id
+        self.view = "active"
+        self.status = "running"
+        self.started = time.monotonic()
+        self.lines: list[str] = []
+        self.summary = ""
+        self.changed: list[str] = []
+        self.ok = False
+        self.error = ""
+        self.lock = threading.Lock()
+
+    def add(self, text: str) -> None:
+        with self.lock:
+            self.lines.append(text)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {
+                "id": self.id,
+                "kind": self.kind,
+                "row_id": self.row_id,
+                "status": self.status,
+                "lines": list(self.lines),
+                "summary": self.summary,
+                "changed": list(self.changed),
+                "ok": self.ok,
+                "error": self.error,
+                "seconds": time.monotonic() - self.started,
+            }
+
+
+AGENT_LOCK = threading.Lock()
+
+
+def _capture_into(run: _Run, original: Any) -> Any:
+    """Wrap pipeline.safe_print so the browser sees the agent's output too."""
+
+    def capture(*args: Any, **kwargs: Any) -> None:
+        run.add(" ".join(str(arg) for arg in args))
+        try:
+            original(*args, **kwargs)
+        except Exception:  # noqa: BLE001 - a console problem must not kill the run
+            pass
+
+    return capture
+
+
+def _resolve_posting(
+    row: Mapping[str, Any] | None, entry: Mapping[str, Any], body: str
+) -> tuple[Optional[Path], str]:
+    """Return (posting file, error). Reuse the recorded file when nothing was pasted."""
+    text = (body or "").strip()
+    if not text:
+        recorded = entry.get("posting")
+        if recorded:
+            path = Path(recorded)
+            if not path.is_absolute():
+                path = pipeline.VAULT_ROOT / recorded
+            if path.is_file():
+                return path, ""
+        return None, "Paste the full posting first (or tailor it once so the text is kept)."
+
+    path = pipeline.write_posting(
+        text,
+        link=_value(row, "link") if row is not None else None,
+        channel=_value(row, "chat_title") if row is not None else None,
+        posted=_value(row, "message_date") if row is not None else None,
+    )
+    return path, ""
+
+
+def _run_agent(
+    config: AppConfig, run: _Run, row: Mapping[str, Any] | None, body: str, action: str
+) -> None:
+    with AGENT_LOCK:
+        _run_agent_locked(config, run, row, body, action)
+
+
+def _run_agent_locked(
+    config: AppConfig, run: _Run, row: Mapping[str, Any] | None, body: str, action: str
+) -> None:
+    original = pipeline.safe_print
+    pipeline.safe_print = _capture_into(run, original)
+    title = _value(row, "chat_title") if row is not None else "pasted post"
+    msg_id = _value(row, "message_id") if row is not None else "-"
+    pipeline.safe_print("─" * 60)
+    pipeline.safe_print(f"▶ {action} · {title} #{msg_id}")
+    try:
+        key = pipeline.state_key(row) if row is not None else None
+        entry = pipeline.entry_for(key) if key else {}
+        path, error = _resolve_posting(row, entry, body)
+        if path is None:
+            run.error = error
+            pipeline.safe_print(f"[!!] {error}")
+            run.status = "failed"
+            run.summary = error
+            return
+
+        pipeline.safe_print(f"  posting: {pipeline.first_line(pipeline.read_posting(path))}")
+        pipeline.safe_print(f"  file:    {pipeline.rel(path)}")
+
+        letter_only = action == "letter"
+        if action in ("tailor", "letter"):
+            if key:
+                pipeline.record(
+                    key,
+                    posting=pipeline.rel(path),
+                    tailored_at=pipeline.now_iso(),
+                )
+            outcome = pipeline.tailor(path, letter_only=letter_only)
+            if outcome.ok and key:
+                pipeline.record(key, artifacts=outcome.changed)
+        else:
+            applied = action == "note_applied"
+            outcome = pipeline.note(
+                path, applied=applied, update=(action == "note_update")
+            )
+            if outcome.ok and key:
+                notes = [
+                    item for item in outcome.changed if item.startswith(NOTES_PREFIX)
+                ]
+                pipeline.record(
+                    key,
+                    note=notes[0] if notes else "",
+                    applied=applied,
+                    note_at=pipeline.now_iso(),
+                )
+
+        run.ok = outcome.ok
+        run.summary = outcome.summary()
+        run.changed = outcome.changed
+        if outcome.ok:
+            run.status = "done"
+        else:
+            run.status = "failed"
+            duplicate = pipeline.duplicate_path(outcome)
+            if duplicate and key:
+                run.summary += f" · existing note: {duplicate}"
+                pipeline.record(key, duplicate=duplicate)
+    except Exception as exc:  # noqa: BLE001 - report it in the page, keep serving
+        run.error = str(exc)
+        run.status = "failed"
+        run.summary = f"failed: {exc}"
+    finally:
+        pipeline.safe_print = original
+        pipeline.safe_print("─" * 60)
+
+
+# --------------------------------------------------------------------------- #
+# HTTP layer
+# --------------------------------------------------------------------------- #
+class ReviewServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address: tuple[str, int], config: AppConfig, token: str):
+        super().__init__(address, ReviewHandler)
+        self.config = config
+        self.token = token
+        self.runs: dict[str, _Run] = {}
+        self.last_postings: dict[int, str] = {}
+        self.runs_lock = threading.Lock()
+
+
+class ReviewHandler(BaseHTTPRequestHandler):
+    server: ReviewServer
+    protocol_version = "HTTP/1.1"
+    server_version = "JobSaverUI/1.0"
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
+        return
+
+    def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _redirect(self, location: str) -> None:
+        self.send_response(303)
+        self.send_header("Location", location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _error_page(self, status: int, message: str, token: str = "") -> None:
+        if token:
+            body = render_message("Not found" if status == 404 else "Error", message, token=token)
+        else:
+            body = f"<h1>{status}</h1><p>{_e(message)}</p>".encode("utf-8")
+        self._send(status, body)
+
+    def _store(self) -> Store:
+        return Store(self.server.config.database)
+
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        name = host.rsplit(":", 1)[0].strip("[]")
+        return name in {"127.0.0.1", "localhost", "::1", ""}
+
+    def _body(self) -> dict[str, str]:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if length <= 0 or length > MAX_BODY_BYTES:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            text = raw.decode("utf-8", errors="replace")
+        except Exception:  # noqa: BLE001
+            return {}
+        parsed = parse_qs(text, keep_blank_values=True)
+        return {key: values[0] for key, values in parsed.items() if values}
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._route("GET")
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._route("POST")
+
+    def _route(self, method: str) -> None:
+        if not self._host_ok():
+            self._error_page(403, "This UI only answers on 127.0.0.1.")
+            return
+
+        parsed = urlparse(self.path)
+        params = {key: values[0] for key, values in parse_qs(parsed.query).items() if values}
+        form = self._body() if method == "POST" else {}
+        token = str(form.get("t") or params.get("t") or "")
+
+        if not secrets.compare_digest(token, self.server.token):
+            self._error_page(
+                403, "Missing or wrong token. Use the URL that --web printed."
+            )
+            return
+
+        path = parsed.path.rstrip("/") or "/"
+        try:
+            if method == "GET" and path == "/":
+                self._review(params, token)
+            elif method == "GET" and path.startswith("/job/"):
+                self._show(path, params, token)
+            elif method == "POST" and path.startswith("/job/") and path.endswith("/action"):
+                self._action(path, form, token)
+            elif method == "POST" and path.startswith("/job/") and path.endswith("/run"):
+                self._start_run(path, form, token)
+            elif method == "POST" and path == "/paste/run":
+                self._start_paste(form, token)
+            elif method == "GET" and path.startswith("/run/"):
+                self._show_run(path, token)
+            else:
+                self._error_page(404, "No such page.", token)
+        except BrokenPipeError:
+            return
+        except Exception as exc:  # noqa: BLE001 - never take the server down
+            self._error_page(500, f"Something went wrong: {exc}", token)
+
+    def _channels(self, rows: list[Any]) -> list[str]:
+        return sorted({str(_value(row, "chat_title")) for row in rows if _value(row, "chat_title")})
+
+    def _queue(self, view: str, query: str, channel: str) -> tuple[list[Any], int, int]:
+        with self._store() as store:
+            rows = list(store.review_jobs(null_first=True, archived=(view == "archive")))
+            total_saved = store.count_saved()
+            total_archived = store.count_archived()
+        return _filter_rows(rows, query=query, channel=channel), total_saved, total_archived
+
+    def _pick(self, rows: list[Any], wanted: str) -> tuple[Optional[Any], int]:
+        if not rows:
+            return None, 0
+        if wanted:
+            try:
+                key = int(wanted)
+            except ValueError:
+                key = None
+            if key is not None:
+                for index, row in enumerate(rows, 1):
+                    if int(_value(row, "id", 0)) == key:
+                        return row, index
+        return rows[0], 1
+
+    def _review_page(
+        self,
+        token: str,
+        *,
+        view: str,
+        query: str,
+        channel: str,
+        wanted_id: str,
+        auto_open: bool,
+        message: str = "",
+        paused: bool = False,
+    ) -> None:
+        rows, total_saved, total_archived = self._queue(view, query, channel)
+        row, index = (None, 0) if paused else self._pick(rows, wanted_id)
+        entry: Mapping[str, Any] = {}
+        posting = ""
+        upcoming: list[Any] = []
+        if row is not None:
+            key = pipeline.state_key(row)
+            entry = pipeline.entry_for(key)
+            posting = _posting_text(row, entry, self.server.last_postings.get(int(row["id"]), ""))
+            upcoming = rows[index:]
+        body = render_review(
+            row,
+            token=token,
+            view=view,
+            query=query,
+            channel=channel,
+            index=index,
+            total=len(rows),
+            upcoming=upcoming,
+            jobs=rows,
+            entry=entry,
+            posting=posting,
+            auto_open=auto_open,
+            channels=self._channels(rows),
+            total_saved=total_saved,
+            total_archived=total_archived,
+            message=message,
+            paused=paused,
+        )
+        self._send(200, body)
+
+    def _review(self, params: Mapping[str, str], token: str) -> None:
+        view = "archive" if params.get("view") == "archive" else "active"
+        self._review_page(
+            token,
+            view=view,
+            query=params.get("q", ""),
+            channel=params.get("channel", ""),
+            wanted_id=params.get("id", ""),
+            auto_open=params.get("open") == "1",
+            message=params.get("msg", ""),
+            paused=params.get("done") == "1",
+        )
+
+    def _row(self, row_id: str) -> Optional[Any]:
+        try:
+            key = int(row_id)
+        except ValueError:
+            return None
+        with self._store() as store:
+            return store.get_saved(key)
+
+    def _show(self, path: str, params: Mapping[str, str], token: str) -> None:
+        row_id = path[len("/job/") :]
+        row = self._row(row_id)
+        if row is None:
+            self._error_page(404, "That saved post no longer exists.", token)
+            return
+        view = "archive" if _value(row, "archived_at", None) else "active"
+        self._review_page(
+            token,
+            view=view,
+            query=params.get("q", ""),
+            channel=params.get("channel", ""),
+            wanted_id=str(_value(row, "id")),
+            auto_open=params.get("open") == "1",
+            message=params.get("msg", ""),
+        )
+
+    def _action(self, path: str, form: Mapping[str, str], token: str) -> None:
+        row_id = path[len("/job/") : -len("/action")]
+        row = self._row(row_id)
+        if row is None:
+            self._error_page(404, "That saved post no longer exists.", token)
+            return
+        view = "archive" if form.get("view") == "archive" else "active"
+        query = form.get("q", "")
+        channel = form.get("channel", "")
+        action = form.get("action", "")
+        current_id = int(row["id"])
+        rows, _, _ = self._queue(view, query, channel)
+        following = _next_id(rows, current_id)
+        open_next = action in {"next_open", "delete_open", "archive_open", "restore_open"}
+        message = ""
+
+        with self._store() as store:
+            if action in {"archive", "archive_open"}:
+                store.archive_saved(row["chat_id"], row["message_id"], archived=True)
+                message = "Archived — it is now in the archive view."
+            elif action in {"restore", "restore_open"}:
+                store.archive_saved(row["chat_id"], row["message_id"], archived=False)
+                message = "Restored to the review list."
+            elif action in {"delete", "delete_open"}:
+                store.delete_saved(row["chat_id"], row["message_id"])
+                message = "Deleted from the database. The vault note, if any, was not touched."
+            elif action in {"next", "next_open"}:
+                message = ""
+            else:
+                self._error_page(400, f"Unknown action {action!r}.", token)
+                return
+
+        # CLI never wraps: after the last post the walk ends.
+        if following is None:
+            self._redirect(
+                _review_query(
+                    token,
+                    view=view,
+                    query=query,
+                    channel=channel,
+                    done=True,
+                )
+                + "&"
+                + urlencode({"msg": message or "End of the queue."})
+            )
+            return
+        self._redirect(
+            _review_query(
+                token,
+                view=view,
+                query=query,
+                channel=channel,
+                row_id=following,
+                open_next=open_next,
+            )
+            + (("&" + urlencode({"msg": message})) if message else "")
+        )
+
+    def _start_run(self, path: str, form: Mapping[str, str], token: str) -> None:
+        row_id = path[len("/job/") : -len("/run")]
+        row = self._row(row_id)
+        if row is None:
+            self._error_page(404, "That saved post no longer exists.", token)
+            return
+
+        action = form.get("action", "")
+        if action not in {"tailor", "letter", "note", "note_applied", "note_update"}:
+            self._error_page(400, f"Unknown action {action!r}.", token)
+            return
+
+        posting = form.get("posting", "")
+        self.server.last_postings[int(row["id"])] = posting
+        self._launch(row, posting, action, token, form.get("view", "active"))
+
+    def _start_paste(self, form: Mapping[str, str], token: str) -> None:
+        action = form.get("action", "")
+        if action not in {"tailor", "letter", "note", "note_applied", "note_update"}:
+            self._error_page(400, f"Unknown action {action!r}.", token)
+            return
+        posting = form.get("posting", "")
+        if not posting.strip():
+            self._error_page(400, "Paste a posting first.", token)
+            return
+        # Same as CLI p: not tied to the current saved row. Keep id only so
+        # "back to the review" returns to the post you were looking at.
+        run = _Run(action, form.get("id") or None)
+        run.view = "archive" if form.get("view") == "archive" else "active"
+        with self.server.runs_lock:
+            self.server.runs[run.id] = run
+        thread = threading.Thread(
+            target=_run_agent,
+            args=(self.server.config, run, None, posting, action),
+            daemon=True,
+            name=f"jobsaver-paste-{action}",
+        )
+        thread.start()
+        self._redirect(f"/run/{run.id}?t={quote(token)}")
+
+    def _launch(
+        self,
+        row: Mapping[str, Any] | None,
+        posting: str,
+        action: str,
+        token: str,
+        view: str,
+    ) -> None:
+        run = _Run(action, _value(row, "id") if row is not None else None)
+        run.view = "archive" if view == "archive" else "active"
+        with self.server.runs_lock:
+            self.server.runs[run.id] = run
+        thread = threading.Thread(
+            target=_run_agent,
+            args=(self.server.config, run, row, posting, action),
+            daemon=True,
+            name=f"jobsaver-{action}",
+        )
+        thread.start()
+        self._redirect(f"/run/{run.id}?t={quote(token)}")
+
+    def _show_run(self, path: str, token: str) -> None:
+        run_id = path[len("/run/") :]
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+        if run is None:
+            self._error_page(404, "That run is not in this session.", token)
+            return
+        self._send(
+            200,
+            render_run(run.snapshot(), token=token, row_id=run.row_id, view=run.view),
+        )
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+def make_server(
+    config: AppConfig, *, host: str = "127.0.0.1", port: int = 8765, token: str | None = None
+) -> ReviewServer:
+    return ReviewServer((host, port), config, token or secrets.token_urlsafe(16))
+
+
+def serve(
+    config: AppConfig,
+    *,
+    port: int = 8765,
+    open_browser: bool = True,
+    host: str = "127.0.0.1",
+) -> int:
+    server = make_server(config, host=host, port=port)
+    url = f"http://{host}:{server.server_port}/?t={server.token}"
+    print(f"JobSaver review  →  {url}")
+    print(f"  database: {config.database}")
+    print("  Same walk as --review --null-first. Ctrl+C to stop.")
+    if open_browser:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        server.server_close()
+    return 0
