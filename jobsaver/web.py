@@ -35,7 +35,9 @@ from __future__ import annotations
 import html
 import asyncio
 import ipaddress
+import json
 import logging
+import re
 import secrets
 import socket
 import threading
@@ -111,6 +113,9 @@ dl.meta dt { color: #8f99a4; font-size: 13px; }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row form { display: inline; margin: 0; }
+.telegram-text { background: #0f1216; border: 1px solid #262c33; border-radius: 8px;
+  padding: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 8px 0 0; }
+.telegram-text a { overflow-wrap: anywhere; }
 pre.log, pre.show { background: #0f1216; border: 1px solid #262c33; border-radius: 8px;
           padding: 12px; max-height: 40vh; overflow: auto; white-space: pre-wrap;
           font: 12.5px/1.45 ui-monospace, Consolas, monospace; margin: 0; }
@@ -135,6 +140,23 @@ SCRIPT = r"""
       u.searchParams.delete("open");
       history.replaceState({}, "", u);
     } catch (err) {}
+  }
+  var postText = document.getElementById("telegram-post-text");
+  if (postText && postText.dataset.status === "loading") {
+    var pollPostText = function () {
+      fetch(postText.dataset.statusUrl, {cache: "no-store"})
+        .then(function (response) { return response.json(); })
+        .then(function (result) {
+          if (result.status === "ready" || result.status === "error") {
+            postText.innerHTML = result.html;
+            postText.dataset.status = result.status;
+          } else {
+            window.setTimeout(pollPostText, 900);
+          }
+        })
+        .catch(function () { window.setTimeout(pollPostText, 1500); });
+    };
+    pollPostText();
   }
   var show = document.getElementById("act-s");
   var block = document.getElementById("show-text");
@@ -299,6 +321,38 @@ def _next_id(rows: list[Any], current_id: int) -> Optional[int]:
     return None
 
 
+def _previous_id(rows: list[Any], current_id: int) -> Optional[int]:
+    ids = [int(_value(r, "id", 0)) for r in rows]
+    try:
+        index = ids.index(current_id)
+    except ValueError:
+        return None
+    return ids[index - 1] if index > 0 else None
+
+
+def _linkified_text(text: str) -> str:
+    """Escape Telegram text and make plain HTTP(S) links clickable."""
+    parts = re.split(r"(https?://[^\s<>]+)", text)
+    rendered = []
+    for part in parts:
+        escaped = _e(part)
+        if part.startswith(("http://", "https://")):
+            rendered.append(
+                f'<a href="{escaped}" target="_blank" rel="noreferrer">{escaped}</a>'
+            )
+        else:
+            rendered.append(escaped)
+    return "".join(rendered)
+
+
+def _post_text_markup(text: str, status: str) -> str:
+    if status == "ready":
+        return f'<pre class="telegram-text">{_linkified_text(text)}</pre>'
+    if status == "error":
+        return f'<div class="muted">{_e(text)}</div>'
+    return '<div class="muted">Loading Telegram post text…</div>'
+
+
 def _review_query(
     token: str,
     *,
@@ -397,9 +451,13 @@ def render_review(
     index: int,
     total: int,
     upcoming: list[Any],
+    previous_id: Optional[int],
     jobs: list[Any],
     entry: Mapping[str, Any],
     posting: str,
+    telegram_text: str,
+    telegram_text_status: str,
+    telegram_text_url: str,
     auto_open: bool,
     channels: list[str],
     total_saved: int,
@@ -475,6 +533,16 @@ def render_review(
         else ""
     )
     confirm_del = "Move this post to Trash? You can restore it later."
+    previous_href = (
+        _review_query(token, view=view, query=query, channel=channel, row_id=previous_id)
+        if previous_id is not None
+        else "#"
+    )
+    previous_button = (
+        f'<a class="btn" href="{_e(previous_href)}">← Previous</a>'
+        if previous_id is not None
+        else '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">← Previous</span>'
+    )
     if trashed:
         delete_controls = (
             _action_form(row_id, token, view, query, channel, action="restore_trash_open", label="Restore + open next", button_id="act-x")
@@ -493,6 +561,7 @@ def render_review(
   <a class="btn primary" id="act-open" href="{_e(open_href)}">Open (o / Enter)</a>
   {web_btn}
   {_action_form(row_id, token, view, query, channel, action="next_open", label="Skip + open next (n)", button_id="act-n")}
+  {previous_button}
   {_action_form(row_id, token, view, query, channel, action="next", label="Next (>)", button_id="act-gt")}
   {delete_controls}
   {archive_control}
@@ -509,6 +578,14 @@ def render_review(
 
     preview = _posting_preview(posting)
     show_block = f'<pre class="show" id="show-text" hidden>{_e(preview)}</pre>'
+    telegram_content = f"""
+<div class="card">
+  <div class="row"><strong>Telegram post text</strong><span class="sub">text only · media is not loaded</span></div>
+  <div id="telegram-post-text" data-status="{_e(telegram_text_status)}" data-status-url="{_e(telegram_text_url)}">
+    {_post_text_markup(telegram_text, telegram_text_status)}
+  </div>
+</div>
+"""
 
     upcoming_html = ""
     if upcoming:
@@ -578,6 +655,7 @@ def render_review(
   <div style="margin-top:14px">{actions}</div>
   {show_block}
 </div>
+{telegram_content}
 
 <div class="card">
   <strong>Apply / note — paste the FULL posting first</strong>
@@ -711,7 +789,8 @@ class _Run:
 
 
 AGENT_LOCK = threading.Lock()
-FETCH_LOCK = threading.Lock()
+TELEGRAM_SESSION_LOCK = threading.Lock()
+FETCH_LOCK = TELEGRAM_SESSION_LOCK
 
 
 def _capture_into(run: _Run, original: Any) -> Any:
@@ -791,6 +870,51 @@ def _run_fetch(config: AppConfig, run: _Run) -> None:
         finally:
             runner_module.safe_print = original_print
             root.removeHandler(handler)
+
+
+async def _fetch_telegram_text(config: AppConfig, row: Mapping[str, Any]) -> str:
+    """Fetch only message text; Telethon does not download attached media here."""
+    saver = JobSaver(config)
+    try:
+        await saver.client.connect()
+        await saver.ensure_authorized()
+        entity = await saver.resolve(str(_value(row, "chat_id")))
+        message = await saver.client.get_messages(
+            entity, ids=int(_value(row, "message_id", 0))
+        )
+        if not message:
+            raise RuntimeError("The Telegram post is no longer available.")
+        body = (getattr(message, "text", None) or getattr(message, "message", "") or "").strip()
+        if not body:
+            raise RuntimeError("This post has no text content; media is not loaded.")
+        entity_links = [
+            str(url)
+            for entity in (getattr(message, "entities", None) or [])
+            if (url := getattr(entity, "url", None))
+        ]
+        missing_links = [url for url in entity_links if url not in body]
+        if missing_links:
+            body += "\n\n" + "\n".join(missing_links)
+        return body
+    finally:
+        try:
+            if saver.client.is_connected():
+                await saver.disconnect()
+        finally:
+            saver.store.close()
+
+
+def _fetch_telegram_text_worker(server: "ReviewServer", row: Mapping[str, Any]) -> None:
+    row_id = int(_value(row, "id", 0))
+    try:
+        with TELEGRAM_SESSION_LOCK:
+            body = asyncio.run(_fetch_telegram_text(server.config, row))
+        status, text = "ready", body
+    except Exception as exc:  # noqa: BLE001 - show the reason in the review card
+        status, text = "error", str(exc)
+    with server.telegram_text_lock:
+        server.telegram_text_status[row_id] = status
+        server.telegram_texts[row_id] = text
 
 
 def _run_agent_locked(
@@ -878,6 +1002,9 @@ class ReviewServer(ThreadingHTTPServer):
         self.last_postings: dict[int, str] = {}
         self.runs_lock = threading.Lock()
         self.fetch_run_id: str | None = None
+        self.telegram_texts: dict[int, str] = {}
+        self.telegram_text_status: dict[int, str] = {}
+        self.telegram_text_lock = threading.Lock()
 
 
 class ReviewHandler(BaseHTTPRequestHandler):
@@ -972,6 +1099,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             if method == "GET" and path == "/":
                 self._review(params, token)
+            elif method == "GET" and path.startswith("/job/") and path.endswith("/text"):
+                self._post_text_status(path, token)
             elif method == "GET" and path.startswith("/job/"):
                 self._show(path, params, token)
             elif method == "POST" and path.startswith("/job/") and path.endswith("/action"):
@@ -1033,11 +1162,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
         entry: Mapping[str, Any] = {}
         posting = ""
         upcoming: list[Any] = []
+        previous_id: Optional[int] = None
+        telegram_text = ""
+        telegram_text_status = "loading"
+        telegram_text_url = ""
         if row is not None:
             key = pipeline.state_key(row)
             entry = pipeline.entry_for(key)
             posting = _posting_text(row, entry, self.server.last_postings.get(int(row["id"]), ""))
             upcoming = rows[index:]
+            previous_id = _previous_id(rows, int(row["id"]))
+            telegram_text, telegram_text_status = self._ensure_post_text(row)
+            telegram_text_url = f"/job/{int(row['id'])}/text?{urlencode({'t': token})}"
         body = render_review(
             row,
             token=token,
@@ -1047,9 +1183,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             index=index,
             total=len(rows),
             upcoming=upcoming,
+            previous_id=previous_id,
             jobs=rows,
             entry=entry,
             posting=posting,
+            telegram_text=telegram_text,
+            telegram_text_status=telegram_text_status,
+            telegram_text_url=telegram_text_url,
             auto_open=auto_open,
             channels=self._channels(rows),
             total_saved=total_saved,
@@ -1059,6 +1199,40 @@ class ReviewHandler(BaseHTTPRequestHandler):
             paused=paused,
         )
         self._send(200, body)
+
+    def _ensure_post_text(self, row: Mapping[str, Any]) -> tuple[str, str]:
+        row_id = int(_value(row, "id", 0))
+        with self.server.telegram_text_lock:
+            status = self.server.telegram_text_status.get(row_id)
+            if status is None:
+                status = "loading"
+                self.server.telegram_text_status[row_id] = status
+                thread = threading.Thread(
+                    target=_fetch_telegram_text_worker,
+                    args=(self.server, dict(row)),
+                    daemon=True,
+                    name=f"jobsaver-post-text-{row_id}",
+                )
+                thread.start()
+            return self.server.telegram_texts.get(row_id, ""), status
+
+    def _post_text_status(self, path: str, token: str) -> None:
+        try:
+            row_id = int(path[len("/job/") : -len("/text")])
+        except ValueError:
+            self._send(404, b'{"status":"error","html":"Unknown saved post."}', "application/json; charset=utf-8")
+            return
+        row = self._row(str(row_id))
+        if row is None:
+            status, text = "error", "That saved post no longer exists."
+        else:
+            text, status = self._ensure_post_text(row)
+        payload = {"status": status, "html": _post_text_markup(text, status)}
+        self._send(
+            200,
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
 
     def _review(self, params: Mapping[str, str], token: str) -> None:
         view = params.get("view") if params.get("view") in {"archive", "trash"} else "active"

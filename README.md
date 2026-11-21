@@ -446,6 +446,10 @@ token, so share it only with devices you trust. If a device cannot connect,
 allow the selected port (8765 by default) through this computer's firewall for
 your private network. `--web-host HOST` can bind to a specific interface.
 
+The review card shows the original Telegram post text, including emojis and
+links, without loading its images or videos. Use **Previous** and **Next** to
+move through the current filtered list.
+
 ---
 
 ## From review to a tailored CV and a job note
