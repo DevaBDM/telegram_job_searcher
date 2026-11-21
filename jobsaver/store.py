@@ -268,6 +268,16 @@ class Store:
             )
             return cursor.rowcount > 0
 
+    def update_deadline(self, chat_id: int, message_id: int, deadline: str | None) -> bool:
+        """Set or clear a saved post's manually reviewed deadline."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET deadline = ? "
+                "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                (deadline, chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
     def archive_saved(self, chat_id: int, message_id: int, archived: bool = True) -> bool:
         """Hide a post from the normal review flow (or bring it back).
 

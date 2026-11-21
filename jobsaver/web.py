@@ -43,7 +43,7 @@ import socket
 import threading
 import time
 import webbrowser
-from datetime import date
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -297,17 +297,43 @@ def _filter_rows(rows: list[Any], *, query: str, channel: str) -> list[Any]:
     if channel:
         filtered = [r for r in filtered if str(_value(r, "chat_title")) == channel]
     if query:
-        needle = query.lower()
-        filtered = [
-            r
-            for r in filtered
-            if needle
-            in " ".join(
-                str(_value(r, key))
-                for key in ("chat_title", "matched", "deadline", "message_date", "link")
-            ).lower()
-        ]
+        deadline_date = _deadline_search_date(query)
+        if deadline_date is not None:
+            filtered = [
+                r for r in filtered
+                if str(_value(r, "deadline", ""))[:10] == deadline_date.isoformat()
+            ]
+        else:
+            needle = query.casefold()
+            filtered = [
+                r
+                for r in filtered
+                if needle
+                in " ".join(
+                    str(_value(r, key))
+                    for key in ("chat_title", "matched", "deadline", "message_date", "link")
+                ).casefold()
+            ]
     return filtered
+
+
+def _deadline_search_date(query: str) -> Optional[date]:
+    """Recognize common date searches, including natural 'today deadline'."""
+    value = " ".join(query.casefold().strip().split())
+    for prefix in ("deadline:", "deadline=", "deadline "):
+        if value.startswith(prefix):
+            value = value[len(prefix):].strip()
+            break
+    if value in {"today", "today deadline", "deadline today"}:
+        return date.today()
+    if value in {"tomorrow", "tomorrow deadline"}:
+        return date.today() + timedelta(days=1)
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%d.%m.%Y"):
+        try:
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _next_id(rows: list[Any], current_id: int) -> Optional[int]:
@@ -480,7 +506,7 @@ def render_review(
 <form class="search" method="get" action="/">
   {_token_input(token)}
   <input type="hidden" name="view" value="{_e(view)}">
-  <input type="search" name="q" value="{_e(query)}" placeholder="filter channel, rule, deadline…">
+  <input type="search" name="q" value="{_e(query)}" placeholder="channel, rule, deadline, today, or YYYY-MM-DD…">
   <select name="channel">
     <option value="">all channels</option>
     {''.join(f'<option value="{_e(c)}"{" selected" if c == channel else ""}>{_e(c)}</option>' for c in channels)}
@@ -611,6 +637,16 @@ def render_review(
         artifacts = f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
 
     posted = _day(_value(row, "message_date")) or "unknown"
+    deadline_value = str(_value(row, "deadline", "") or "")[:10]
+    deadline_editor = "" if trashed else f"""
+  <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:12px">
+    {_hidden_filters(token, view, query, channel)}
+    <label for="deadline-edit">Edit deadline</label>
+    <input id="deadline-edit" type="date" name="deadline" value="{_e(deadline_value)}">
+    <button name="action" value="set_deadline">Save deadline</button>
+    <span class="sub">Leave blank and save to clear it.</span>
+  </form>
+"""
     trashed_at = (
         f'<dt>moved to Trash</dt><dd>{_e(_value(row, "deleted_at"))}</dd>'
         if trashed
@@ -652,6 +688,7 @@ def render_review(
     <dt>telegram</dt><dd>{f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>' if link else '(no stored link)'}</dd>
     <dt>row id</dt><dd><code>{_e(row_id)}</code> · message #{_e(_value(row, "message_id"))}</dd>
   </dl>
+  {deadline_editor}
   <div style="margin-top:14px">{actions}</div>
   {show_block}
 </div>
@@ -884,7 +921,12 @@ async def _fetch_telegram_text(config: AppConfig, row: Mapping[str, Any]) -> str
         )
         if not message:
             raise RuntimeError("The Telegram post is no longer available.")
-        body = (getattr(message, "text", None) or getattr(message, "message", "") or "").strip()
+        # `Message.text` applies Telethon's default Markdown parse mode and
+        # injects `**` / markdown link syntax. `Message.message` is the raw text
+        # Telegram stored, with the original URLs and line breaks intact.
+        body = (getattr(message, "message", None) or "").strip()
+        if not body:
+            body = (getattr(message, "text", None) or "").strip()
         if not body:
             raise RuntimeError("This post has no text content; media is not loaded.")
         entity_links = [
@@ -1283,6 +1325,27 @@ class ReviewHandler(BaseHTTPRequestHandler):
         channel = form.get("channel", "")
         action = form.get("action", "")
         current_id = int(row["id"])
+        if action == "set_deadline":
+            raw_deadline = form.get("deadline", "").strip()
+            if raw_deadline:
+                try:
+                    raw_deadline = date.fromisoformat(raw_deadline).isoformat()
+                except ValueError:
+                    self._error_page(400, "Enter a valid deadline date.", token)
+                    return
+            with self._store() as store:
+                store.update_deadline(
+                    row["chat_id"], row["message_id"], raw_deadline or None
+                )
+            destination = _review_query(
+                token, view=view, query=query, channel=channel, row_id=current_id
+            )
+            self._redirect(
+                destination
+                + "&"
+                + urlencode({"msg": "Deadline updated. The review order is refreshed."})
+            )
+            return
         rows, _saved, _archived, _trashed = self._queue(view, query, channel)
         following = _next_id(rows, current_id)
         open_next = action in {"next_open", "delete_open", "archive_open", "restore_open", "restore_trash_open"}
