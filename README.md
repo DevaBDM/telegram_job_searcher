@@ -432,17 +432,19 @@ it to its previous active or archived state.
 
 ### Open the review UI from another device
 
-The web UI only listens on this computer by default. To open it from a phone or
-another computer on the same network, run:
+The web UI listens on all interfaces by default. Run `python main.py --web` and
+open one of the printed LAN device URLs from a phone or another computer on the
+same network. To restrict the UI to this computer, run:
 
 ```bash
-python main.py --web --web-host 0.0.0.0
+python main.py --web --web-private
 ```
 
-Use one of the LAN device URLs printed by the command on the other device. The
-URL contains a random access token; treat it like a password and share it only
-with devices you trust. If the connection is refused, allow the selected port
-(8765 by default) through this computer's firewall for your private network.
+The output lists `0.0.0.0` as the bind address. That is the listening address;
+use a printed LAN IP URL on other devices. Every URL contains a random access
+token, so share it only with devices you trust. If a device cannot connect,
+allow the selected port (8765 by default) through this computer's firewall for
+your private network. `--web-host HOST` can bind to a specific interface.
 
 ---
 

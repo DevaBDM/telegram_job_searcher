@@ -1,9 +1,10 @@
 """Local web UI for the saved jobs (standard library only).
 
-Start it with ``python main.py --web``. It binds to 127.0.0.1 by default; pass
-``--web-host 0.0.0.0`` to allow devices on the local network to connect. It
-prints a URL carrying a random token, and every request must present that token:
-no FastAPI, no build step, no JavaScript framework, no extra dependency.
+Start it with ``python main.py --web``. It binds to 0.0.0.0 by default so
+devices on the local network can connect; pass ``--web-private`` to bind only
+to 127.0.0.1. It prints URLs carrying a random token, and every request must
+present that token: no FastAPI, no build step, no JavaScript framework, no extra
+dependency.
 
 What the pages do
 -----------------
@@ -1253,7 +1254,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
 # Entry point
 # --------------------------------------------------------------------------- #
 def make_server(
-    config: AppConfig, *, host: str = "127.0.0.1", port: int = 8765, token: str | None = None
+        config: AppConfig, *, host: str = "0.0.0.0", port: int = 8765, token: str | None = None
 ) -> ReviewServer:
     return ReviewServer((host, port), config, token or secrets.token_urlsafe(16))
 
@@ -1284,24 +1285,26 @@ def serve(
     *,
     port: int = 8765,
     open_browser: bool = True,
-    host: str = "127.0.0.1",
+    host: str = "0.0.0.0",
 ) -> int:
     server = make_server(config, host=host, port=port)
     wildcard = host in {"0.0.0.0", "::"}
     browser_host = "127.0.0.1" if wildcard else (f"[{host}]" if ":" in host else host)
-    url = f"http://{browser_host}:{server.server_port}/?t={server.token}"
-    print(f"JobSaver review  →  {url}")
+    local_url = f"http://{browser_host}:{server.server_port}/?t={server.token}"
     if wildcard:
+        print(f"JobSaver review bind address → http://{host}:{server.server_port}/?t={server.token}")
+        print(f"  on this computer → {local_url}")
         addresses = _lan_addresses()
-        print(f"  listening on all interfaces ({host})")
         for address in addresses:
             print(f"  LAN device URL → http://{address}:{server.server_port}/?t={server.token}")
         if not addresses:
             print("  Use this computer's private LAN IP address with the URL above.")
+    else:
+        print(f"JobSaver review  →  {local_url}")
     print(f"  database: {config.database}")
     print("  Same walk as --review --null-first. Ctrl+C to stop.")
     if open_browser:
-        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.5, lambda: webbrowser.open(local_url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
