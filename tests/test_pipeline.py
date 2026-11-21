@@ -426,6 +426,7 @@ class DuplicateCheckTests(TempWork):
             "import json, sys\n"
             "sys.stdin.read()\n"
             "print(json.dumps({'strong': True, 'match': {'path': 'n.md', 'score': 9}}))\n"
+            "sys.exit(3)\n"
         )
         with patch.object(pipeline, "JOBNOTE_DIR", agent):
             found = pipeline.find_existing("a posting")
@@ -457,9 +458,27 @@ class DuplicateCheckTests(TempWork):
             "sys.stdin.read()\n"
             "print('[warn] something')\n"
             "print(json.dumps({'strong': True, 'match': {'path': 'n.md'}}))\n"
+            "sys.exit(3)\n"
         )
         with patch.object(pipeline, "JOBNOTE_DIR", agent):
             self.assertEqual(pipeline.find_existing("a posting")["path"], "n.md")
+
+    def test_check_existing_returns_the_read_only_match_payload(self):
+        agent = self.stub(
+            "import json, sys\n"
+            "sys.stdin.read()\n"
+            "print(json.dumps({'strong': False, 'match': None, 'matches': []}))\n"
+        )
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            result = pipeline.check_existing("a posting")
+        self.assertFalse(result["strong"])
+        self.assertEqual(result["matches"], [])
+
+    def test_check_existing_surfaces_matcher_failures(self):
+        agent = self.stub("import sys\nprint('matcher unavailable')\nsys.exit(2)\n")
+        with patch.object(pipeline, "JOBNOTE_DIR", agent):
+            with self.assertRaisesRegex(RuntimeError, "matcher unavailable"):
+                pipeline.check_existing("a posting")
 
     def test_duplicate_path_reads_the_exists_banner(self):
         outcome = pipeline.RunOutcome("agent_jobnote", [], 0, 1.0, [])

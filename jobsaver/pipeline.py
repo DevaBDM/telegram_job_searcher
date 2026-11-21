@@ -379,8 +379,22 @@ def find_existing(posting: str, *, timeout: float = 20.0) -> dict[str, Any] | No
     returns the *strong* match payload, or ``None``.  Any failure returns
     ``None``: a broken probe must never block the review.
     """
-    if not posting.strip():
+    try:
+        payload = check_existing(posting, timeout=timeout)
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError):
         return None
+    match = payload.get("match") if payload.get("strong") else None
+    return match if isinstance(match, dict) else None
+
+
+def check_existing(posting: str, *, timeout: float = 20.0) -> dict[str, Any]:
+    """Run jobnote's read-only matcher and return its full JSON result.
+
+    Raises on probe failures so the web check never confuses an unavailable
+    matcher with a confirmed "not documented" result.
+    """
+    if not posting.strip():
+        raise ValueError("The posting text is empty.")
     command = [python_executable(), "run.py", "--match", "-", "--json"]
     try:
         completed = subprocess.run(
@@ -394,21 +408,26 @@ def find_existing(posting: str, *, timeout: float = 20.0) -> dict[str, Any] | No
             timeout=timeout,
             env=agent_env(),
         )
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RuntimeError(f"Could not run the jobnote matcher: {exc}") from exc
 
     text = (completed.stdout or "").strip()
     start = text.find("{")
     if start < 0:
-        return None
+        detail = (completed.stderr or completed.stdout or "No JSON result returned.").strip()
+        raise RuntimeError(f"Jobnote check failed: {detail}")
     try:
         payload, _end = json.JSONDecoder().raw_decode(text[start:])
     except ValueError:
-        return None
-    if not isinstance(payload, dict) or not payload.get("strong"):
-        return None
-    match = payload.get("match")
-    return match if isinstance(match, dict) else None
+        raise RuntimeError("Jobnote check returned invalid JSON.")
+    if not isinstance(payload, dict):
+        raise RuntimeError("Jobnote check returned an invalid result.")
+    if completed.returncode not in {0, 3}:
+        detail = (completed.stderr or completed.stdout or "Unknown matcher error.").strip()
+        raise RuntimeError(f"Jobnote check failed (exit {completed.returncode}): {detail}")
+    if bool(payload.get("strong")) != (completed.returncode == 3):
+        raise RuntimeError("Jobnote check returned an inconsistent match result.")
+    return payload
 
 
 _EXISTS_LINE = re.compile(r"^(?:EXISTS\s*-\s*|DUPLICATE:\s*)(.+?)\s*$")

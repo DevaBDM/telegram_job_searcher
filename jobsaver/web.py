@@ -747,6 +747,7 @@ def render_review(
       <button class="primary" id="act-a" name="action" value="tailor">Apply — CV + letter (a)</button>
       <button id="act-l" name="action" value="letter">Letter only (l)</button>
       <button id="act-j" name="action" value="note">Note only (j)</button>
+      <button name="action" value="check_existing">Check documented (read-only)</button>
       <button name="action" value="note_applied">Note as applied + cover letter</button>
       <button name="action" value="note_update">Update existing note (no letter)</button>
     </div>
@@ -894,6 +895,48 @@ def _run_agent(
 ) -> None:
     with AGENT_LOCK:
         _run_agent_locked(config, run, row, body, action)
+
+
+def _run_existing_check(run: _Run, posting: str) -> None:
+    """Check the vault with jobnote's matcher, without invoking a model or writing."""
+    with AGENT_LOCK:
+        run.add("Read-only jobnote match check; no model or note writes.")
+        try:
+            result = pipeline.check_existing(posting)
+        except Exception as exc:  # noqa: BLE001 - distinguish a failed probe from no match
+            run.error = str(exc)
+            run.summary = f"Could not check whether this job is documented: {exc}"
+            run.status = "failed"
+            run.add(run.summary)
+            return
+
+        match = result.get("match") if result.get("strong") else None
+        if isinstance(match, dict):
+            path = str(match.get("path") or "(matched note path unavailable)")
+            details = " · ".join(
+                value for value in (
+                    str(match.get("role") or ""),
+                    str(match.get("org") or ""),
+                    f"status: {match.get('status')}" if match.get("status") else "",
+                ) if value
+            )
+            run.summary = f"Already documented: {path}" + (f" ({details})" if details else "")
+            run.add(run.summary)
+            for reason in match.get("reasons", []):
+                run.add(f"Match reason: {reason}")
+        else:
+            run.summary = "No strong match found; this job is not currently documented according to jobnote."
+            run.add(run.summary)
+            for candidate in result.get("matches", []):
+                if isinstance(candidate, dict):
+                    run.add(
+                        "Possible match: "
+                        + str(candidate.get("path") or "(unknown note)")
+                        + " — "
+                        + "; ".join(str(reason) for reason in candidate.get("reasons", []))
+                    )
+        run.ok = True
+        run.status = "done"
 
 
 class _RunLogHandler(logging.Handler):
@@ -1429,6 +1472,38 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
 
         action = form.get("action", "")
+        if action == "check_existing":
+            key = pipeline.state_key(row)
+            entry = pipeline.entry_for(key)
+            posting = form.get("posting", "").strip()
+            if not posting and entry.get("posting"):
+                recorded = Path(entry["posting"])
+                if not recorded.is_absolute():
+                    recorded = pipeline.VAULT_ROOT / recorded
+                try:
+                    posting = pipeline.read_posting(recorded)
+                except OSError:
+                    posting = ""
+            if not posting.strip():
+                self._error_page(
+                    400,
+                    "Paste the full job description into the shared text box before checking; the Telegram teaser alone may not be enough.",
+                    token,
+                )
+                return
+            run = _Run("Read-only documented check", row_id)
+            run.view = form.get("view", "active")
+            with self.server.runs_lock:
+                self.server.runs[run.id] = run
+            threading.Thread(
+                target=_run_existing_check,
+                args=(run, posting),
+                daemon=True,
+                name="jobsaver-check-documented",
+            ).start()
+            self._redirect(f"/run/{run.id}?t={quote(token)}")
+            return
+
         if action not in {"tailor", "letter", "note", "note_applied", "note_update"}:
             self._error_page(400, f"Unknown action {action!r}.", token)
             return
