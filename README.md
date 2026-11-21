@@ -430,6 +430,20 @@ and trashed posts remain deduplicated during later scans. Open `python main.py
 --web` and choose **Trash** to review and restore them. Restoring a post returns
 it to its previous active or archived state.
 
+### Open the review UI from another device
+
+The web UI only listens on this computer by default. To open it from a phone or
+another computer on the same network, run:
+
+```bash
+python main.py --web --web-host 0.0.0.0
+```
+
+Use one of the LAN device URLs printed by the command on the other device. The
+URL contains a random access token; treat it like a password and share it only
+with devices you trust. If the connection is refused, allow the selected port
+(8765 by default) through this computer's firewall for your private network.
+
 ---
 
 ## From review to a tailored CV and a job note

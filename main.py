@@ -920,7 +920,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--save", dest="save_to_telegram", action="store_true", help="also send every match to Saved Messages")
     parser.add_argument("--review", action="store_true", help="review saved posts in deadline order; Enter/o opens the post, n skips to the next one, x deletes it, z archives it, a tailors it, j writes the note")
     parser.add_argument("--web", action="store_true", help="open a local review UI in the browser (same walk and keys as --review --null-first)")
-    parser.add_argument("--web-port", type=int, default=8765, metavar="PORT", help="with --web: port on 127.0.0.1 (default 8765)")
+    parser.add_argument("--web-port", type=int, default=8765, metavar="PORT", help="with --web: listening port (default 8765)")
+    parser.add_argument("--web-host", default="127.0.0.1", metavar="HOST", help="with --web: bind address; use 0.0.0.0 for LAN access (default 127.0.0.1)")
     parser.add_argument("--web-no-browser", dest="web_browser", action="store_false", default=True, help="with --web: do not open the browser automatically")
     parser.add_argument("--archive", action="store_true", help="walk the archived posts instead of the normal review (z on a post archives it, z again restores it); implies --review")
     parser.add_argument("--null-first", action="store_true", help="with --review: start with posts that have no detected deadline (oldest posted first)")
@@ -1204,6 +1205,7 @@ def main(argv: list[str] | None = None) -> int:
             return web.serve(
                 config,
                 port=args.web_port,
+                host=args.web_host,
                 open_browser=args.web_browser,
             )
         elif args.pipeline_check:

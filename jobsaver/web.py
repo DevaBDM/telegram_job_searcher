@@ -1,9 +1,9 @@
 """Local web UI for the saved jobs (standard library only).
 
-Start it with ``python main.py --web``.  It binds to 127.0.0.1, prints a URL
-carrying a random token, and every request must present that token, so nothing
-else on the machine (or a page in another tab) can drive it: no FastAPI, no
-build step, no JavaScript framework, no extra dependency.
+Start it with ``python main.py --web``. It binds to 127.0.0.1 by default; pass
+``--web-host 0.0.0.0`` to allow devices on the local network to connect. It
+prints a URL carrying a random token, and every request must present that token:
+no FastAPI, no build step, no JavaScript framework, no extra dependency.
 
 What the pages do
 -----------------
@@ -33,8 +33,10 @@ from __future__ import annotations
 
 import html
 import asyncio
+import ipaddress
 import logging
 import secrets
+import socket
 import threading
 import time
 import webbrowser
@@ -42,7 +44,7 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 
 from . import pipeline
 from .config import AppConfig
@@ -913,8 +915,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").strip().lower()
-        name = host.rsplit(":", 1)[0].strip("[]")
-        return name in {"127.0.0.1", "localhost", "::1", ""}
+        name = (urlsplit(f"//{host}").hostname or "").lower()
+        if name in {"127.0.0.1", "localhost", "::1", ""}:
+            return True
+
+        bind_host = str(self.server.server_address[0]).lower()
+        if name == bind_host:
+            return True
+        if bind_host in {"0.0.0.0", "::"}:
+            try:
+                address = ipaddress.ip_address(name.split("%", 1)[0])
+            except ValueError:
+                return False
+            return address.is_private or address.is_link_local
+        return False
 
     def _body(self) -> dict[str, str]:
         try:
@@ -1244,6 +1258,27 @@ def make_server(
     return ReviewServer((host, port), config, token or secrets.token_urlsafe(16))
 
 
+def _lan_addresses() -> list[str]:
+    """Return private local IPs suitable for another device on the LAN."""
+    found: set[str] = set()
+    for family in (socket.AF_INET, socket.AF_INET6):
+        try:
+            records = socket.getaddrinfo(
+                socket.gethostname(), None, family, socket.SOCK_STREAM
+            )
+        except OSError:
+            continue
+        for record in records:
+            raw = record[4][0].split("%", 1)[0]
+            try:
+                address = ipaddress.ip_address(raw)
+            except ValueError:
+                continue
+            if address.is_private and not address.is_loopback and not address.is_link_local:
+                found.add(f"[{address}]" if address.version == 6 else str(address))
+    return sorted(found)
+
+
 def serve(
     config: AppConfig,
     *,
@@ -1252,8 +1287,17 @@ def serve(
     host: str = "127.0.0.1",
 ) -> int:
     server = make_server(config, host=host, port=port)
-    url = f"http://{host}:{server.server_port}/?t={server.token}"
+    wildcard = host in {"0.0.0.0", "::"}
+    browser_host = "127.0.0.1" if wildcard else (f"[{host}]" if ":" in host else host)
+    url = f"http://{browser_host}:{server.server_port}/?t={server.token}"
     print(f"JobSaver review  →  {url}")
+    if wildcard:
+        addresses = _lan_addresses()
+        print(f"  listening on all interfaces ({host})")
+        for address in addresses:
+            print(f"  LAN device URL → http://{address}:{server.server_port}/?t={server.token}")
+        if not addresses:
+            print("  Use this computer's private LAN IP address with the URL above.")
     print(f"  database: {config.database}")
     print("  Same walk as --review --null-first. Ctrl+C to stop.")
     if open_browser:
