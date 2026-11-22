@@ -8,12 +8,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import main  # noqa: E402
-from jobsaver import pipeline  # noqa: E402
+from jobsaver import pipeline, web  # noqa: E402
+from jobsaver.store import Store  # noqa: E402
 
 POSTING = """Senior Backend Developer - Acme PLC
 
@@ -410,6 +412,115 @@ class AgentInvocationTests(TempWork):
             outcome = pipeline.note(Path("posting.md"), update=True)
 
         self.assertIn("--update", outcome.command)
+
+    def test_note_passes_user_selected_status_and_date(self):
+        agent = self.stub("print('note')\n")
+        with patch.multiple(
+            pipeline,
+            JOBNOTE_DIR=agent,
+            python_executable=lambda: sys.executable,
+        ):
+            outcome = pipeline.note(
+                Path("posting.md"),
+                update_if_exists=True,
+                status="applied",
+                applied_date="2026-11-20",
+            )
+        self.assertIn("--update-if-exists", outcome.command)
+        self.assertIn("--status", outcome.command)
+        self.assertIn("applied", outcome.command)
+        self.assertEqual(outcome.command[-2:], ["--applied-date", "2026-11-20"])
+
+
+class WebReviewRenderTests(unittest.TestCase):
+    def test_review_has_status_date_and_explicit_cover_letter_choices(self):
+        row = {
+            "id": 42,
+            "chat_id": -1001,
+            "message_id": 7,
+            "chat_title": "Alpha Jobs",
+            "deadline": None,
+            "message_date": None,
+            "matched": "Acme",
+            "link": "https://t.me/alpha/7",
+        }
+        page = web.render_review(
+            row=row, token="test", view="active", query="", channel="",
+            index=1, total=1, upcoming=[], previous_id=None, jobs=[row], entry={},
+            posting="", telegram_text="", telegram_text_status="ready",
+            telegram_text_url="", auto_open=False, channels=[], total_saved=1,
+            total_archived=0, total_trashed=0,
+        ).decode()
+        self.assertIn('name="status"', page)
+        self.assertIn('name="applied_date"', page)
+        self.assertIn('value="applied">Applied', page)
+        self.assertIn("Note only", page)
+        self.assertIn("Note as applied + include cover letter", page)
+        self.assertIn("Applied jobs move to Archive", page)
+        self.assertIn('<form method="post" action="/job/42/action" class="danger-actions"', page)
+        self.assertEqual(page.count("<textarea"), 1)
+
+    def test_applied_note_moves_saved_job_from_active_to_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1001, chat_title="Alpha Jobs", message_id=7,
+                    message_date="2026-11-16T09:00:00+00:00", matched=["Acme"],
+                    mode="copy", link="https://t.me/alpha/7",
+                )
+                row = dict(store.find_saved(-1001, 7))
+
+            outcome = pipeline.RunOutcome(
+                "agent_jobnote", [], 0, 0.1,
+                ["25 - Opportunities Pipeline/Jobs & Internships/Acme.md"],
+            )
+            with patch.object(pipeline, "note", return_value=outcome), patch.object(
+                pipeline, "safe_print", lambda *args, **kwargs: None
+            ), patch.object(pipeline, "WORK_DIR", Path(tmp) / "pipeline"), patch.object(
+                pipeline, "STATE_FILE", Path(tmp) / "state.json"
+            ), patch.object(pipeline, "INBOX_DIR", Path(tmp) / "inbox"):
+                run = web._Run("note", row["id"])
+                web._run_agent_locked(
+                    SimpleNamespace(database=str(database)), run, row, POSTING,
+                    "note", "applied", "2026-11-20",
+                )
+
+            with Store(database) as store:
+                self.assertEqual(store.review_jobs(null_first=True), [])
+                self.assertEqual(len(store.review_jobs(null_first=True, archived=True)), 1)
+            self.assertEqual(run.status, "done")
+            self.assertIn("moved to Archive", run.summary)
+
+    def test_failed_applied_note_keeps_saved_job_active(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1001, chat_title="Alpha Jobs", message_id=7,
+                    message_date="2026-11-16T09:00:00+00:00", matched=["Acme"],
+                    mode="copy", link="https://t.me/alpha/7",
+                )
+                row = dict(store.find_saved(-1001, 7))
+
+            outcome = pipeline.RunOutcome("agent_jobnote", [], 1, 0.1, [])
+            outcome.output = ["Traceback (most recent call last):", "NameError: template"]
+            with patch.object(pipeline, "note", return_value=outcome), patch.object(
+                pipeline, "safe_print", lambda *args, **kwargs: None
+            ), patch.object(pipeline, "WORK_DIR", Path(tmp) / "pipeline"), patch.object(
+                pipeline, "STATE_FILE", Path(tmp) / "state.json"
+            ), patch.object(pipeline, "INBOX_DIR", Path(tmp) / "inbox"):
+                run = web._Run("note", row["id"])
+                web._run_agent_locked(
+                    SimpleNamespace(database=str(database)), run, row, POSTING,
+                    "note", "applied", "2026-11-20",
+                )
+
+            with Store(database) as store:
+                self.assertEqual(len(store.review_jobs(null_first=True)), 1)
+                self.assertEqual(store.review_jobs(null_first=True, archived=True), [])
+            self.assertEqual(run.status, "failed")
+            self.assertEqual(run.ok, False)
 
 
 class DuplicateCheckTests(TempWork):

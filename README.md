@@ -448,7 +448,11 @@ your private network. `--web-host HOST` can bind to a specific interface.
 
 The review card shows the original Telegram post text, including emojis and
 links, without loading its images or videos. Use **Previous** and **Next** to
-move through the current filtered list.
+move through the current filtered list. Trash, next and deadline actions update
+the review card in place, keeping the current scroll position. The note form
+lets you choose a status from the job-note template and an application date.
+Selecting `applied` moves the saved post to Archive so it leaves the active
+review list. Adding a cover letter remains a separate explicit action.
 
 ---
 

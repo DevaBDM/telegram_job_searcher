@@ -59,6 +59,7 @@ from .store import Store, from_db
 MAX_BODY_BYTES = 2_000_000
 NOTES_PREFIX = "25 - Opportunities Pipeline/Jobs & Internships/"
 SHOW_LINES = 60
+SUBMITTED_STATUSES = {"applied", "waiting", "interview", "offer", "rejected"}
 
 CSS = """
 :root { color-scheme: dark; }
@@ -84,7 +85,10 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
 input[type=search], select, textarea {
   background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
   border-radius: 6px; padding: 7px 10px; font: inherit; }
+select { min-height: 42px; }
 input[type=search] { min-width: 220px; }
+input[type=date] { background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
+  border-radius: 6px; padding: 7px 10px; font: inherit; min-height: 42px; }
 textarea { width: 100%; min-height: 220px; font-family: ui-monospace, Consolas, monospace;
            font-size: 13px; }
 button, .btn { background: #262b33; color: #e6e8ea; border: 1px solid #39414b;
@@ -113,6 +117,7 @@ dl.meta dt { color: #8f99a4; font-size: 13px; }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row form { display: inline; margin: 0; }
+.note-status-controls { margin: 12px 0; padding: 12px; border: 1px solid #303741; border-radius: 8px; }
 .danger-actions { margin-left: 10px !important; padding-left: 12px; border-left: 2px solid #6b2b2b; }
 .telegram-text { background: #0f1216; border: 1px solid #262c33; border-radius: 8px;
   padding: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 8px 0 0; }
@@ -136,7 +141,7 @@ kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414
   .card { padding: 14px; }
   .row { gap: 10px; }
   .row > form { display: flex; }
-  button, .btn { min-height: 46px; padding: 11px 14px; }
+  button, .btn, select { min-height: 46px; padding: 11px 14px; }
   .row button, .row .btn { flex: 1 1 auto; text-align: center; }
   .danger-actions { margin-left: 0 !important; padding: 10px 0 0; border-left: 0; border-top: 2px solid #6b2b2b; flex-basis: 100%; }
   .danger-actions button { width: 100%; }
@@ -149,72 +154,159 @@ kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414
 
 SCRIPT = r"""
 (function () {
-  // POST/selection redirects are full document navigations. Keep the reader at
-  // the same position so actions don't throw them back to the top of the page.
   history.scrollRestoration = "manual";
   var scrollKey = "jobsaver-review-scroll";
+  var savedScroll = null;
   try {
-    var saved = JSON.parse(sessionStorage.getItem(scrollKey) || "null");
-    if (saved && Date.now() - saved.at < 15000) window.scrollTo(0, saved.y);
+    savedScroll = JSON.parse(sessionStorage.getItem(scrollKey) || "null");
     sessionStorage.removeItem(scrollKey);
   } catch (err) {}
+  var restoreScroll = function (y) {
+    var restore = function () {
+      var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      window.scrollTo(0, Math.min(y, max));
+    };
+    [0, 100, 300, 750, 1400].forEach(function (delay) {
+      window.setTimeout(restore, delay);
+    });
+  };
+  if (savedScroll && Date.now() - savedScroll.at < 15000) restoreScroll(savedScroll.y);
   var rememberScroll = function () {
     try { sessionStorage.setItem(scrollKey, JSON.stringify({y: window.scrollY, at: Date.now()})); }
     catch (err) {}
   };
   document.addEventListener("submit", function (e) {
-    if (e.target && e.target.method && e.target.method.toLowerCase() === "post") rememberScroll();
+    var form = e.target;
+    if (!form || !form.method || form.method.toLowerCase() !== "post") return;
+    var path = "";
+    try { path = new URL(form.action, location.href).pathname; } catch (err) {}
+    if (!path.endsWith("/action") || e.defaultPrevented) {
+      rememberScroll();
+      return;
+    }
+    e.preventDefault();
+    var y = window.scrollY;
+    var data = new FormData(form);
+    if (e.submitter && e.submitter.name) data.append(e.submitter.name, e.submitter.value);
+    var replacePage = function (markup, url, restoreY, push) {
+      var parsed = new DOMParser().parseFromString(markup, "text/html");
+      if (!parsed.body || !parsed.querySelector("main")) return false;
+      if (push) {
+        history.replaceState(Object.assign({}, history.state || {}, {scrollY: y}), "", location.href);
+        history.pushState({scrollY: restoreY}, "", url);
+      }
+      document.title = parsed.title;
+      document.body.setAttribute("data-open", parsed.body.getAttribute("data-open") || "0");
+      document.body.innerHTML = parsed.body.innerHTML;
+      initReviewPage();
+      restoreScroll(restoreY);
+      return true;
+    };
+    fetch(form.action, {method: "POST", body: data, redirect: "follow", cache: "no-store"})
+      .then(function (response) {
+        return response.text().then(function (markup) {
+          if (!response.ok) {
+            replacePage(markup, location.href, y, false);
+          } else if (!replacePage(markup, response.url, y, true)) {
+            location.href = response.url;
+          }
+        });
+      })
+      .catch(function () {
+        try { sessionStorage.setItem(scrollKey, JSON.stringify({y: y, at: Date.now()})); }
+        catch (err) {}
+        location.reload();
+      });
   });
   document.addEventListener("click", function (e) {
     var link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!link || link.target === "_blank" || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     try { if (new URL(link.href, location.href).origin === location.origin) rememberScroll(); } catch (err) {}
   });
-  var auto = document.body.getAttribute("data-open") === "1";
-  var open = document.getElementById("act-open");
-  if (auto && open) {
-    open.click();
-    try {
-      var u = new URL(location.href);
-      u.searchParams.delete("open");
-      history.replaceState({}, "", u);
-    } catch (err) {}
-  }
-  var postText = document.getElementById("telegram-post-text");
-  if (postText && postText.dataset.status === "loading") {
-    var pollPostText = function () {
-      fetch(postText.dataset.statusUrl, {cache: "no-store"})
-        .then(function (response) { return response.json(); })
-        .then(function (result) {
-          if (result.status === "ready" || result.status === "error") {
-            postText.innerHTML = result.html;
-            postText.dataset.status = result.status;
-          } else {
-            window.setTimeout(pollPostText, 900);
-          }
-        })
-        .catch(function () { window.setTimeout(pollPostText, 1500); });
-    };
-    pollPostText();
-  }
-  var show = document.getElementById("act-s");
-  var block = document.getElementById("show-text");
-  if (show && block) {
-    show.addEventListener("click", function () {
+  var initReviewPage = function () {
+    var auto = document.body.getAttribute("data-open") === "1";
+    var open = document.getElementById("act-open");
+    if (auto && open) {
+      open.click();
+      try {
+        var u = new URL(location.href);
+        u.searchParams.delete("open");
+        history.replaceState(history.state || {}, "", u);
+      } catch (err) {}
+    }
+    var postText = document.getElementById("telegram-post-text");
+    if (postText && postText.dataset.status === "loading") {
+      var pollPostText = function () {
+        fetch(postText.dataset.statusUrl, {cache: "no-store"})
+          .then(function (response) { return response.json(); })
+          .then(function (result) {
+            if (result.status === "ready" || result.status === "error") {
+              postText.innerHTML = result.html;
+              postText.dataset.status = result.status;
+            } else {
+              window.setTimeout(pollPostText, 900);
+            }
+          })
+          .catch(function () { window.setTimeout(pollPostText, 1500); });
+      };
+      pollPostText();
+    }
+    var show = document.getElementById("act-s");
+    var block = document.getElementById("show-text");
+    if (show && block) show.onclick = function () {
       var on = block.hasAttribute("hidden");
       if (on) block.removeAttribute("hidden");
       else block.setAttribute("hidden", "");
       show.textContent = on ? "Hide text (s)" : "Show text (s)";
-    });
-  }
-  var jump = document.getElementById("act-p");
-  var paste = document.getElementById("posting-input");
-  if (jump && paste) {
-    jump.addEventListener("click", function () {
+    };
+    var jump = document.getElementById("act-p");
+    var paste = document.getElementById("posting-input");
+    if (jump && paste) jump.onclick = function () {
       paste.scrollIntoView({behavior: "smooth", block: "center"});
       paste.focus();
-    });
-  }
+    };
+
+    var statusSelect = document.getElementById("note-status");
+    var appliedDate = document.getElementById("applied-date");
+    if (statusSelect && appliedDate) {
+      var submittedStatuses = ["applied", "waiting", "interview", "offer", "rejected"];
+      var updateAppliedDate = function () {
+        var required = submittedStatuses.indexOf(statusSelect.value) !== -1;
+        appliedDate.disabled = !required;
+        appliedDate.required = false;
+        if (required && !appliedDate.value) {
+          var now = new Date();
+          now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
+          appliedDate.value = now.toISOString().slice(0, 10);
+        }
+      };
+      statusSelect.onchange = updateAppliedDate;
+      updateAppliedDate();
+      var coverLetterButton = document.querySelector('button[name="action"][value="note_applied"]');
+      if (coverLetterButton) coverLetterButton.onclick = function () {
+        statusSelect.value = "applied";
+        updateAppliedDate();
+      };
+    }
+  };
+  window.jobSaverInitReview = initReviewPage;
+  initReviewPage();
+
+  window.addEventListener("popstate", function (e) {
+    fetch(location.href, {cache: "no-store"})
+      .then(function (response) { return response.text(); })
+      .then(function (markup) {
+        var y = e.state && typeof e.state.scrollY === "number" ? e.state.scrollY : 0;
+        var parsed = new DOMParser().parseFromString(markup, "text/html");
+        if (!parsed.body || !parsed.querySelector("main")) return location.reload();
+        document.title = parsed.title;
+        document.body.setAttribute("data-open", parsed.body.getAttribute("data-open") || "0");
+        document.body.innerHTML = parsed.body.innerHTML;
+        initReviewPage();
+        restoreScroll(y);
+      })
+      .catch(function () { location.reload(); });
+  });
   document.addEventListener("keydown", function (e) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     var tag = (e.target && e.target.tagName) || "";
@@ -494,12 +586,16 @@ def _action_form(
     kind: str = "",
     confirm: str = "",
 ) -> str:
-    extra = f' class="{kind}"' if kind else ""
+    classes = kind.split()
+    form_classes = [name for name in classes if name.endswith("-actions")]
+    button_classes = [name for name in classes if name not in form_classes]
+    form_attrs = f' class="{" ".join(form_classes)}"' if form_classes else ""
+    button_attrs = f' class="{" ".join(button_classes)}"' if button_classes else ""
     onsubmit = f' onsubmit="return confirm(\'{_e(confirm)}\')"' if confirm else ""
     return f"""
-<form method="post" action="/job/{_e(row_id)}/action"{onsubmit}>
+<form method="post" action="/job/{_e(row_id)}/action"{form_attrs}{onsubmit}>
   {_hidden_filters(token, view, query, channel)}
-  <button{extra} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
+  <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
 </form>"""
 
 
@@ -643,6 +739,26 @@ def render_review(
 
     preview = _posting_preview(posting)
     show_block = f'<pre class="show" id="show-text" hidden>{_e(preview)}</pre>'
+    status_options = pipeline.note_status_options()
+    selected_status = str(entry.get("status") or "researching")
+    if selected_status not in status_options:
+        selected_status = status_options[0] if status_options else "researching"
+    applied_date_value = str(entry.get("applied_date") or "")
+    if selected_status in SUBMITTED_STATUSES and not applied_date_value:
+        applied_date_value = date.today().isoformat()
+    status_choices = "".join(
+        f'<option value="{_e(status)}"{" selected" if status == selected_status else ""}>{_e(status.title())}</option>'
+        for status in status_options
+    )
+    note_status_controls = f'''
+    <div class="row note-status-controls">
+      <label for="note-status">Job note status</label>
+      <select id="note-status" name="status">{status_choices}</select>
+      <label for="applied-date">Applied date</label>
+      <input id="applied-date" type="date" name="applied_date" value="{_e(applied_date_value)}">
+      <span class="sub">Applied jobs move to Archive and leave the active list.</span>
+    </div>
+'''
     telegram_content = f"""
 <div class="card">
   <div class="row"><strong>Telegram post text</strong><span class="sub">text only · media is not loaded</span></div>
@@ -737,18 +853,19 @@ def render_review(
   <strong>Posting text — one box for every action</strong>
   <p class="muted" style="margin:6px 0 10px">
     Telegram is usually only the teaser. Open (o), copy the listing, paste it
-    here. Note only never includes a cover letter; “Note as applied” explicitly
-    adds the current cover letter and marks the note as applied.
+    here. Choose the note status and application date below. Note only never
+    includes a cover letter; adding one is a separate explicit action.
   </p>
   <form method="post" action="/job/{_e(row_id)}/run">
     {_hidden_filters(token, view, query, channel)}
     <textarea id="posting-input" name="posting" placeholder="paste the full posting here">{_e(posting)}</textarea>
+    {note_status_controls}
     <div class="row" style="margin-top:10px">
       <button class="primary" id="act-a" name="action" value="tailor">Apply — CV + letter (a)</button>
       <button id="act-l" name="action" value="letter">Letter only (l)</button>
       <button id="act-j" name="action" value="note">Note only (j)</button>
       <button name="action" value="check_existing">Check documented (read-only)</button>
-      <button name="action" value="note_applied">Note as applied + cover letter</button>
+      <button name="action" value="note_applied">Note as applied + include cover letter</button>
       <button name="action" value="note_update">Update existing note (no letter)</button>
     </div>
   </form>
@@ -891,10 +1008,28 @@ def _resolve_posting(
 
 
 def _run_agent(
-    config: AppConfig, run: _Run, row: Mapping[str, Any] | None, body: str, action: str
+    config: AppConfig,
+    run: _Run,
+    row: Mapping[str, Any] | None,
+    body: str,
+    action: str,
+    status: str = "",
+    applied_date: str = "",
 ) -> None:
     with AGENT_LOCK:
-        _run_agent_locked(config, run, row, body, action)
+        _run_agent_locked(config, run, row, body, action, status, applied_date)
+
+
+def _note_outcome_succeeded(outcome: pipeline.RunOutcome) -> bool:
+    """Only treat a note run as successful when the agent confirms a write/update."""
+    if outcome.exit_code != 0:
+        return False
+    wrote_note = any(item.startswith(NOTES_PREFIX) for item in outcome.changed)
+    reported_write = any(
+        re.match(r"^\s*ACTION:\s*(?:created|updated)\b", line, re.IGNORECASE)
+        for line in outcome.output
+    )
+    return wrote_note or reported_write
 
 
 def _run_existing_check(run: _Run, posting: str) -> None:
@@ -1025,7 +1160,13 @@ def _fetch_telegram_text_worker(server: "ReviewServer", row: Mapping[str, Any]) 
 
 
 def _run_agent_locked(
-    config: AppConfig, run: _Run, row: Mapping[str, Any] | None, body: str, action: str
+    config: AppConfig,
+    run: _Run,
+    row: Mapping[str, Any] | None,
+    body: str,
+    action: str,
+    status: str = "",
+    applied_date: str = "",
 ) -> None:
     original = pipeline.safe_print
     pipeline.safe_print = _capture_into(run, original)
@@ -1047,6 +1188,7 @@ def _run_agent_locked(
         pipeline.safe_print(f"  posting: {pipeline.first_line(pipeline.read_posting(path))}")
         pipeline.safe_print(f"  file:    {pipeline.rel(path)}")
 
+        is_note_action = action not in {"tailor", "letter"}
         letter_only = action == "letter"
         if action in ("tailor", "letter"):
             if key:
@@ -1065,22 +1207,40 @@ def _run_agent_locked(
                 applied=applied,
                 update=(action == "note_update"),
                 update_if_exists=action in {"note", "note_applied"},
+                status=status,
+                applied_date=applied_date,
             )
-            if outcome.ok and key:
+            note_success = _note_outcome_succeeded(outcome)
+            if note_success and key:
                 notes = [
                     item for item in outcome.changed if item.startswith(NOTES_PREFIX)
                 ]
                 pipeline.record(
                     key,
-                    note=notes[0] if notes else "",
-                    applied=applied,
+                    note=notes[0] if notes else str(entry.get("note") or ""),
+                    applied=status == "applied",
+                    status=status,
+                    applied_date=applied_date,
                     note_at=pipeline.now_iso(),
                 )
+            if note_success and status == "applied" and row is not None:
+                with Store(config.database) as store:
+                    store.archive_saved(row["chat_id"], row["message_id"], archived=True)
+                pipeline.safe_print("  archived: applied jobs are removed from the active review list")
 
-        run.ok = outcome.ok
+        operation_ok = note_success if is_note_action else outcome.ok
+        run.ok = operation_ok
         run.summary = outcome.summary()
+        if is_note_action and not operation_ok:
+            run.summary = (
+                f"{outcome.agent}: failed (exit {outcome.exit_code}) in {outcome.seconds:.0f}s"
+                if outcome.exit_code != 0
+                else f"{outcome.agent}: no note was created or updated in {outcome.seconds:.0f}s"
+            )
+        if operation_ok and status == "applied" and is_note_action and row is not None:
+            run.summary += " · moved to Archive; removed from the active list"
         run.changed = outcome.changed
-        if outcome.ok:
+        if operation_ok:
             run.status = "done"
         else:
             run.status = "failed"
@@ -1510,7 +1670,38 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
         posting = form.get("posting", "")
         self.server.last_postings[int(row["id"])] = posting
-        self._launch(row, posting, action, token, form.get("view", "active"))
+        status = form.get("status", "researching")
+        applied_date = form.get("applied_date", "").strip()
+        if action == "note_applied":
+            status = "applied"
+            if not applied_date:
+                applied_date = date.today().isoformat()
+        if action in {"note", "note_applied", "note_update"}:
+            allowed_statuses = pipeline.note_status_options()
+            if status not in allowed_statuses:
+                self._error_page(400, "Choose a job note status from the list.", token)
+                return
+            if status in SUBMITTED_STATUSES:
+                if not applied_date:
+                    self._error_page(400, "Choose the application date for this submitted status.", token)
+                    return
+                try:
+                    if date.fromisoformat(applied_date).isoformat() != applied_date:
+                        raise ValueError
+                except ValueError:
+                    self._error_page(400, "Enter a valid application date.", token)
+                    return
+            else:
+                applied_date = ""
+        self._launch(
+            row,
+            posting,
+            action,
+            token,
+            form.get("view", "active"),
+            status=status,
+            applied_date=applied_date,
+        )
 
     def _start_paste(self, form: Mapping[str, str], token: str) -> None:
         action = form.get("action", "")
@@ -1560,6 +1751,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         action: str,
         token: str,
         view: str,
+        *,
+        status: str = "",
+        applied_date: str = "",
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
         run.view = "archive" if view == "archive" else "active"
@@ -1567,7 +1761,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self.server.runs[run.id] = run
         thread = threading.Thread(
             target=_run_agent,
-            args=(self.server.config, run, row, posting, action),
+            args=(self.server.config, run, row, posting, action, status, applied_date),
             daemon=True,
             name=f"jobsaver-{action}",
         )

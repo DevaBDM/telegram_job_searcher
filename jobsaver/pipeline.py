@@ -334,6 +334,8 @@ def note(
     today: str | None = None,
     update: bool = False,
     update_if_exists: bool = False,
+    status: str = "",
+    applied_date: str = "",
     extra: Sequence[str] = (),
 ) -> RunOutcome:
     """Run ``agent_jobnote/run.py``.
@@ -352,6 +354,10 @@ def note(
         command.append("--update")
     if update_if_exists:
         command.append("--update-if-exists")
+    if status:
+        command.extend(["--status", status])
+    if applied_date:
+        command.extend(["--applied-date", applied_date])
     if today:
         command.extend(["--today", today])
     command.extend(extra)
@@ -367,6 +373,27 @@ def note(
         ),
     )
     return RunOutcome("agent_jobnote", list(command), code, seconds, changed, output=output)
+
+
+def note_status_options() -> tuple[str, ...]:
+    """Read the status choices from the job-note template itself."""
+    template_path = (
+        VAULT_ROOT
+        / "00 - System"
+        / "Templates"
+        / "Opportunity - Job or Internship.md"
+    )
+    try:
+        content = template_path.read_text(encoding="utf-8")
+    except OSError:
+        return (
+            "researching", "preparing", "applied", "waiting", "interview",
+            "offer", "rejected", "expired", "closed", "withdrawn",
+        )
+    match = re.search(r"(?m)^status:\s*\{\{VALUE:([^}|]+)", content)
+    if not match:
+        return ()
+    return tuple(item.strip() for item in match.group(1).split(",") if item.strip())
 
 
 # --------------------------------------------------------------------------- #
