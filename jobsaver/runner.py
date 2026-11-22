@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -160,6 +161,76 @@ class JobSaver:
 
     async def disconnect(self) -> None:
         await self.client.disconnect()
+
+    async def cleanup_saved_messages(self, apply: bool = False) -> int:
+        """Find Telegram Saved Messages already represented in the local DB.
+
+        A forwarded post is matched by its original Telegram coordinates. A
+        copied post is matched only when its exact stored t.me post link is
+        present in the saved message text or URL entities. Preview is the
+        default; ``apply`` deletes only the matching Saved Messages copies.
+        """
+        rows = self.store.all_saved_records()
+        coordinates = {(int(row["chat_id"]), int(row["message_id"])) for row in rows}
+        links: dict[str, tuple[int, int]] = {}
+        for row in rows:
+            link = str(row["link"] or "").strip().rstrip("/ ")
+            if link:
+                links[link.lower()] = (int(row["chat_id"]), int(row["message_id"]))
+
+        await self.client.connect()
+        try:
+            await self.ensure_authorized()
+            candidates: list[tuple[Any, str, str]] = []
+            async for message in self.client.iter_messages("me", limit=None):
+                origin = getattr(message, "fwd_from", None)
+                peer = getattr(origin, "from_id", None) if origin else None
+                post_id = getattr(origin, "channel_post", None) if origin else None
+                coordinate: tuple[int, int] | None = None
+                if peer is not None and post_id is not None:
+                    try:
+                        coordinate = (int(utils.get_peer_id(peer)), int(post_id))
+                    except (TypeError, ValueError):
+                        coordinate = None
+                if coordinate in coordinates:
+                    candidates.append((message, "forward", f"{coordinate[0]}/{coordinate[1]}"))
+                    continue
+
+                body = str(getattr(message, "message", "") or "")
+                urls = {value.lower().rstrip("/ ") for value in re.findall(r"https?://t\.me/[^\s<>]+", body, re.I)}
+                for entity in getattr(message, "entities", None) or ():
+                    url = getattr(entity, "url", None)
+                    if url:
+                        urls.add(str(url).lower().rstrip("/ "))
+                matched_link = next((url for url in urls if url in links), None)
+                if matched_link:
+                    chat_id, original_id = links[matched_link]
+                    candidates.append((message, "copy-link", f"{chat_id}/{original_id}"))
+
+            if not candidates:
+                safe_print("No Telegram Saved Messages matched posts in the local database.")
+                return 0
+
+            safe_print(f"Found {len(candidates)} Saved Messages also recorded locally:")
+            for message, method, original in candidates:
+                excerpt = " ".join(str(getattr(message, "message", "") or "").split())[:90]
+                safe_print(
+                    f"  Saved message #{message.id} → local post {original} "
+                    f"({method}) {excerpt}"
+                )
+            if not apply:
+                safe_print("Preview only. Rerun with --apply-cleanup to remove these Saved Messages.")
+                return len(candidates)
+
+            deleted = 0
+            for start in range(0, len(candidates), 100):
+                batch = candidates[start : start + 100]
+                await self.client.delete_messages("me", [item[0].id for item in batch])
+                deleted += len(batch)
+            safe_print(f"Removed {deleted} matching message(s) from Telegram Saved Messages.")
+            return deleted
+        finally:
+            await self.client.disconnect()
 
     # ------------------------------------------------------------------ #
     # Source resolution

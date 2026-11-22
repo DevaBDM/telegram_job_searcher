@@ -191,6 +191,56 @@ class ScanTests(unittest.TestCase):
         self._savers.append(saver)
         return saver
 
+    def test_saved_message_cleanup_previews_then_deletes_only_local_duplicates(self):
+        saver = self.make_saver()
+        saver.store.record_saved(
+            chat_id=-1001234567890, chat_title="Python Jobs", message_id=22,
+            message_date=NOW.isoformat(), matched=["python"], mode="forward",
+            link="https://t.me/python_jobs/22",
+        )
+        duplicate = SimpleNamespace(
+            id=9001,
+            fwd_from=SimpleNamespace(
+                from_id=tg_types.PeerChannel(channel_id=1234567890), channel_post=22
+            ),
+            message="Python developer wanted",
+            entities=[],
+        )
+
+        class CleanupClient:
+            def __init__(self):
+                self.deleted = []
+                self.connected = False
+
+            async def connect(self):
+                self.connected = True
+
+            async def is_user_authorized(self):
+                return True
+
+            async def disconnect(self):
+                self.connected = False
+
+            async def iter_messages(self, entity, limit=None):
+                self.entity = entity
+                self.limit = limit
+                yield duplicate
+
+            async def delete_messages(self, entity, ids):
+                self.deleted.extend(ids)
+
+        client = CleanupClient()
+        saver.client = client
+        preview = asyncio.run(saver.cleanup_saved_messages())
+        self.assertEqual(preview, 1)
+        self.assertEqual(client.deleted, [])
+        self.assertFalse(client.connected)
+
+        removed = asyncio.run(saver.cleanup_saved_messages(apply=True))
+        self.assertEqual(removed, 1)
+        self.assertEqual(client.deleted, [9001])
+        self.assertFalse(client.connected)
+
     def test_matches_are_saved_and_others_skipped(self):
         saver = self.make_saver()
         saver.client = FakeClient([

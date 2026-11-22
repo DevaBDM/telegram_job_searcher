@@ -61,6 +61,7 @@ class MatchResult:
     matched_rule_index: Optional[int] = None
     matched_keyword: Optional[str] = None
     excluded_by: Optional[str] = None
+    matched_keywords: Tuple[str, ...] = ()
 
     @property
     def matched(self) -> bool:
@@ -70,6 +71,8 @@ class MatchResult:
     @property
     def keywords(self) -> Tuple[str, ...]:
         """Tuple of matched keywords for backwards-compatibility with logging/storage."""
+        if self.matched_keywords:
+            return self.matched_keywords
         if self.matched_keyword is not None:
             return (self.matched_keyword,)
         return ()
@@ -146,11 +149,13 @@ class PriorityMatcher:
         must_include: Optional[Sequence[str]] = None,
         fuzzy: bool = False,
         fuzzy_threshold: int = 70,
+        include_override_min_matches: int = 2,
     ) -> None:
         self.exclude_symbol = exclude_symbol
         self.case_sensitive = case_sensitive
         self.fuzzy_enabled = fuzzy
         self.fuzzy_threshold = fuzzy_threshold
+        self.include_override_min_matches = max(1, int(include_override_min_matches))
         self.raw_rules: List[str] = list(rules)
         self.must_include = [w.strip() for w in (must_include or []) if w.strip()]
         self._must_include_normalized = [
@@ -247,19 +252,42 @@ class PriorityMatcher:
             for _end, rule_index in self.automaton.iter(search_text):
                 exact.add(rule_index)
 
-        # 3. Walk the rules in priority order. The first hit wins.
+        # 3. Walk the rules in priority order. The first hit normally wins.
+        # If that hit is an exclusion, allow a post through when it also matches
+        # several distinct positive rules; this catches job posts mentioning
+        # multiple desired skills despite a broad exclusion keyword.
+        hits: set[int] = set(exact)
         for rule in self._rules:
-            if rule.index in exact:
-                return self._result(rule)
-            if rule.regex is not None and rule.regex.search(text):
-                return self._result(rule)
+            if rule.index not in hits and rule.regex is not None and rule.regex.search(text):
+                hits.add(rule.index)
             if (
+                rule.index not in hits
+                and
                 self._fuzz is not None
                 and rule.mode == MODE_SUBSTRING
                 and self._fuzz.partial_ratio(rule.match, search_text)
                 >= self.fuzzy_threshold
             ):
+                hits.add(rule.index)
+
+        for rule in self._rules:
+            if rule.index not in hits:
+                continue
+            if rule.decision == Decision.EXCLUDE:
+                include_hits = [
+                    candidate for candidate in self._rules
+                    if candidate.index in hits and candidate.decision == Decision.INCLUDE
+                ]
+                if len(include_hits) >= self.include_override_min_matches:
+                    return MatchResult(
+                        decision=Decision.INCLUDE,
+                        matched_rule_index=include_hits[0].index,
+                        matched_keyword=include_hits[0].raw,
+                        excluded_by=rule.raw,
+                        matched_keywords=tuple(candidate.raw for candidate in include_hits),
+                    )
                 return self._result(rule)
+            return self._result(rule)
 
         return MatchResult(Decision.UNMATCHED)
 
@@ -315,4 +343,5 @@ class KeywordMatcher(PriorityMatcher):
             must_include=config.must_include,
             fuzzy=config.fuzzy,
             fuzzy_threshold=config.fuzzy_threshold,
+            include_override_min_matches=config.include_override_min_matches,
         )

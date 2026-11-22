@@ -240,6 +240,16 @@ async def cmd_run(config: AppConfig, once: bool) -> int:
     return 0
 
 
+async def cmd_cleanup_saved_messages(config: AppConfig, apply: bool = False) -> int:
+    """Preview/remove Telegram Saved Messages already kept in the local DB."""
+    saver = JobSaver(config)
+    try:
+        await saver.cleanup_saved_messages(apply=apply)
+        return 0
+    finally:
+        saver.store.close()
+
+
 # Re-exported so `from main import telegram_deep_link` keeps working.
 def open_in_telegram(url: str) -> bool:
     """Hand a ``tg://`` URL to the installed Telegram desktop client."""
@@ -913,6 +923,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--login", action="store_true", help="authenticate and exit")
     parser.add_argument("--chats", action="store_true", help="list your channels/groups with ids and exit")
     parser.add_argument("--stats", action="store_true", help="show local stats and exit")
+    parser.add_argument(
+        "--cleanup-saved-messages", action="store_true",
+        help="find Telegram Saved Messages already present in the local database (preview only)",
+    )
+    parser.add_argument(
+        "--apply-cleanup", action="store_true",
+        help="with --cleanup-saved-messages, delete the previewed duplicate Telegram messages",
+    )
     parser.add_argument("--checkpoint", action="store_true", help="show per-chat scan progress and exit")
     parser.add_argument("--once", action="store_true", help="single scan pass, then exit")
     parser.add_argument("--dry-run", action="store_true", help="print matches without saving them")
@@ -1158,6 +1176,10 @@ def main(argv: list[str] | None = None) -> int:
     configure_output()
     args = build_parser().parse_args(argv)
 
+    if args.apply_cleanup and not args.cleanup_saved_messages:
+        print("--apply-cleanup requires --cleanup-saved-messages.", file=sys.stderr)
+        return 2
+
     if args.null_first and not args.review:
         print("--null-first requires --review.", file=sys.stderr)
         return 2
@@ -1171,6 +1193,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Configuration error:\n{exc}", file=sys.stderr)
             return 2
         if not any((args.once, args.dry_run, args.stats, args.checkpoint, args.chats, args.review,
+                    args.cleanup_saved_messages,
                     args.web, args.tailor is not None, args.note is not None, args.pipeline_check)):
             return 0
 
@@ -1190,12 +1213,15 @@ def main(argv: list[str] | None = None) -> int:
             f"Cleared scan progress for {cleared} chat(s). "
             "Saved-message history kept (nothing will be duplicated)."
         )
-        if not any((args.once, args.stats, args.checkpoint, args.review, args.archive, args.web)):
+        if not any((args.once, args.stats, args.checkpoint, args.review, args.archive, args.web,
+                    args.cleanup_saved_messages)):
             return 0
 
     try:
         if args.login:
             asyncio.run(cmd_login(config))
+        elif args.cleanup_saved_messages:
+            asyncio.run(cmd_cleanup_saved_messages(config, apply=args.apply_cleanup))
         elif args.chats:
             asyncio.run(cmd_chats(config))
         elif args.checkpoint:

@@ -47,6 +47,21 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(result.decision, Decision.EXCLUDE)
         self.assertEqual(result.excluded_by, "!unpaid")
 
+    def test_multiple_positive_rules_can_override_a_broad_exclusion(self):
+        result = matcher(["!internship", "python", "django", "remote"]).match(
+            "Remote python and django internship"
+        )
+        self.assertTrue(result.matched)
+        self.assertEqual(result.keywords, ("python", "django", "remote"))
+        self.assertEqual(result.excluded_by, "!internship")
+
+    def test_only_one_positive_rule_does_not_override_an_exclusion(self):
+        result = matcher(["!internship", "python", "django"]).match(
+            "Python internship"
+        )
+        self.assertFalse(result.matched)
+        self.assertEqual(result.excluded_by, "!internship")
+
     def test_priority_rule_overrides_exclude(self):
         m = matcher(["lead architect", "!unpaid", "!internship", "python"])
         self.assertFalse(m.match("Unpaid python internship").matched)

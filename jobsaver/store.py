@@ -362,6 +362,10 @@ class Store:
             ).fetchall()
         )
 
+    def all_saved_records(self) -> list[sqlite3.Row]:
+        """Return all locally recorded Telegram posts, including archived/trash rows."""
+        return list(self._conn.execute("SELECT chat_id, message_id, link FROM saved_messages"))
+
     def get_saved(self, row_id: int) -> Optional[sqlite3.Row]:
         """One reviewable post by database id, including active and archived rows."""
         return self._conn.execute(

@@ -40,6 +40,9 @@ filters:
   #   fuzzy_threshold: 70 → minimum score (0-100); lower = more lenient
   fuzzy: false
   fuzzy_threshold: 70
+  # If an exclusion matches, include the post when this many distinct positive
+  # rules also match. Set to 1 to let any positive rule override an exclusion.
+  include_override_min_matches: 2
 
   # Ordered matching rules (Aho-Corasick automaton).
   # Position defines priority: index 0 is highest priority.

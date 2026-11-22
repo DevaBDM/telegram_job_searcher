@@ -127,6 +127,11 @@ filters:
 Only plain substring rules get fuzzy matching — `w:`, `re:` and `must_include`
 stay exact.
 
+When an exclusion matches, JobSaver also counts the distinct positive rules
+that matched. By default, two positive matches allow the post through despite
+the exclusion; one positive match leaves the exclusion in effect. Set
+`filters.include_override_min_matches` to change that threshold.
+
 
 ## 6. Test, then run
 
@@ -304,6 +309,24 @@ python main.py --from "2026-11-01" --replace-saved --dry-run --once
 
 Permanent config: `runtime.replace_saved: true` (CLI `--replace-saved` wins
 over the file for that run).
+
+### Clean up duplicate Telegram Saved Messages
+
+The local review database keeps its own records. Preview Telegram Saved
+Messages that already have a local record:
+
+```bash
+python main.py --cleanup-saved-messages
+```
+
+To delete only the matching Telegram copies while keeping every local record:
+
+```bash
+python main.py --cleanup-saved-messages --apply-cleanup
+```
+
+Forwarded messages match by original chat and post ID. Copies match by the
+exact stored `t.me` link. Unmatched Telegram messages and local records remain.
 
 ### Windows bigger than one pass
 

@@ -75,6 +75,7 @@ class FilterConfig:
     case_sensitive: bool = False
     fuzzy: bool = False          # approximate matching for plain substring rules
     fuzzy_threshold: int = 70    # 0-100, lower = more lenient (only when fuzzy is true)
+    include_override_min_matches: int = 2  # include matches needed to override an exclusion
 
 
 @dataclass
@@ -338,7 +339,13 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         fuzzy_threshold=_as_int(
             raw_filters.get("fuzzy_threshold"), 70, "filters.fuzzy_threshold"
         ),
+        include_override_min_matches=_as_int(
+            raw_filters.get("include_override_min_matches"), 2,
+            "filters.include_override_min_matches",
+        ),
     )
+    if filters.include_override_min_matches < 1:
+        raise ConfigError("filters.include_override_min_matches must be at least 1.")
     if filters.fuzzy and not (0 <= filters.fuzzy_threshold <= 100):
         raise ConfigError(
             "filters.fuzzy_threshold must be between 0 and 100, "
