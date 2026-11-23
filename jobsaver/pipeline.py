@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import urlparse
 
 from .console import safe_print
 
@@ -307,6 +308,69 @@ def _run(
     return code, seconds, changed, lines
 
 
+def _ensure_agent_context(
+    agent: str, directory: Path, *, refresh: bool = False
+) -> RunOutcome | None:
+    """Report preparation status and rebuild a stale agent context if needed."""
+    chat = directory / "chat.py"
+    if not chat.is_file():
+        if (directory / "run.py").is_file():
+            safe_print(
+                f"[prep] {agent} has no interactive preparation entry point; "
+                "continuing with its standalone run.py"
+            )
+            return None
+        safe_print(f"[!!] {agent} entry point not found: {directory}")
+        return RunOutcome(agent, [], 2, 0.0)
+    status_command = [python_executable(), "-X", "utf8", str(chat), "--prep-status"]
+    try:
+        status = subprocess.run(
+            status_command,
+            cwd=str(directory),
+            env=agent_env(),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except OSError as exc:
+        safe_print(f"[!!] could not check {agent} preparation: {exc}")
+        return RunOutcome(agent, status_command, 2, 0.0)
+
+    try:
+        payload = json.loads(status.stdout.strip() or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    if status.returncode not in (0, 1) or payload.get("error"):
+        detail = payload.get("error") or status.stderr.strip() or status.stdout.strip()
+        safe_print(f"[!!] could not check {agent} preparation: {detail}")
+        return RunOutcome(agent, status_command, status.returncode or 2, 0.0)
+
+    reasons = payload.get("reasons") or []
+    if payload.get("ready") and not refresh:
+        safe_print(
+            f"[ready] {agent} preparation is current "
+            f"(prepared {payload.get('prepared_at') or 'previously'})"
+        )
+        return None
+
+    if refresh and payload.get("ready"):
+        safe_print(f"[refresh] {agent}: forced preparation requested")
+    else:
+        safe_print(f"[outdated] {agent}: " + "; ".join(map(str, reasons)))
+    command = [python_executable(), "-X", "utf8", "chat.py", "--prep-only"]
+    if refresh:
+        command.append("--refresh")
+    code, seconds, changed, output = _run(
+        agent,
+        command,
+        directory,
+        title=f"{agent} — refresh preparation",
+    )
+    return RunOutcome(agent, command, code, seconds, changed, output=output)
+
+
 def tailor(
     posting: Path,
     *,
@@ -314,6 +378,9 @@ def tailor(
     extra: Sequence[str] = (),
 ) -> RunOutcome:
     """Run ``agent_tailer/run.py`` on one posting file (documents are its call)."""
+    preparation = _ensure_agent_context("agent_tailer", TAILER_DIR)
+    if preparation is not None and not preparation.ok:
+        return preparation
     command = [python_executable(), "run.py", "--posting", str(posting)]
     if letter_only:
         command.append("--letter-only")
@@ -347,6 +414,9 @@ def note(
     ``update=True`` passes ``--update``: the agent may rewrite the note that
     already covers this posting instead of refusing with ``EXISTS``.
     """
+    preparation = _ensure_agent_context("agent_jobnote", JOBNOTE_DIR)
+    if preparation is not None and not preparation.ok:
+        return preparation
     command = [python_executable(), "run.py", "--posting", str(posting)]
     if applied:
         command.append("--cover-letter")
@@ -529,15 +599,98 @@ def badge(entry: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------- #
 # Interactive helpers shared by --review and the one-shot commands
 # --------------------------------------------------------------------------- #
-def describe_health() -> None:
+def describe_health(config: AppConfig | None = None) -> None:
     safe_print(f"vault        {VAULT_ROOT}")
     safe_print(f"agent_tailer {TAILER_DIR}  {'ok' if (TAILER_DIR / 'run.py').is_file() else 'MISSING'}")
     safe_print(f"agent_jobnote {JOBNOTE_DIR}  {'ok' if (JOBNOTE_DIR / 'run.py').is_file() else 'MISSING'}")
     safe_print(f"python       {python_executable()}")
     safe_print(f"inbox        {INBOX_DIR}")
     safe_print(f"state        {STATE_FILE}  ({len(load_state())} job(s))")
-    ok, detail = server_reachable()
+    endpoint = os.environ.get("LLAMA_SERVER_URL") or DEFAULT_ENDPOINT
+    ok, detail = server_reachable(endpoint)
     safe_print(("llama-server  " if ok else "llama-server  [!!] ") + detail)
+    if not ok:
+        port = urlparse(endpoint).port or 1234
+        safe_print(
+            "  start it with: llama-server -m models/<model>.gguf "
+            f"-c <context-size> --port {port} --jinja"
+        )
+    if config is not None and config.ai_filter.enabled:
+        ai_endpoint = config.ai_filter.endpoint
+        ai_ok, ai_detail = server_reachable(ai_endpoint)
+        safe_print(("AI classifier " if ai_ok else "AI classifier [!!] ") + ai_detail)
+        if not ai_ok:
+            port = urlparse(ai_endpoint).port or 1235
+            safe_print(
+                "  start it with: llama-server -m models/<model>.gguf "
+                f"-c <context-from-prepare> --port {port} --jinja"
+            )
+
+
+def prepare_agents(config: AppConfig, *, refresh: bool = False) -> int:
+    """Prepare the classifier, tailor agent, and note agent before job work."""
+    from .ai_filter import inspect_filter
+
+    safe_print("Preparing agent_filter_jobs profile and current matching rules...")
+    failures = 0
+    try:
+        flt, old, reasons = inspect_filter(
+            config.ai_filter, config.filters, config.config_path
+        )
+        if refresh or reasons:
+            if refresh and not reasons:
+                reasons = ["forced by --refresh-agents"]
+            safe_print("[outdated] agent_filter_jobs: " + "; ".join(reasons))
+            snapshot = flt.prepare(force=refresh)
+            safe_print("[ready] agent_filter_jobs profile refreshed with current rules")
+        else:
+            snapshot = old
+            flt.snapshot = old
+            safe_print("[ready] agent_filter_jobs preparation is current")
+        assert snapshot is not None
+        try:
+            system_tokens = flt.client.tokenize_count(snapshot.system_prompt)
+            count_source = "llama-server tokenizer"
+        except Exception as exc:  # noqa: BLE001 - profile prep works offline
+            system_tokens = snapshot.approx_tokens
+            count_source = f"estimate; tokenizer unavailable ({exc})"
+        posting_tokens = flt.settings.posting_chars
+        request_tokens = system_tokens + posting_tokens + flt.settings.max_tokens
+        recommended = int(-(-(request_tokens * 1.25) // 256) * 256)
+        safe_print(
+            f"  {len(snapshot.sources)} profile files; "
+            f"system prompt ~{system_tokens} tokens ({count_source}); "
+            f"recommended server context -c {recommended}"
+        )
+        if config.ai_filter.enabled:
+            ok, detail = flt.client.health()
+            if not ok:
+                port = urlparse(config.ai_filter.endpoint).port or 1235
+                safe_print(
+                    f"[!!] AI classification server is not reachable at "
+                    f"{config.ai_filter.endpoint}: {detail}"
+                )
+                safe_print(
+                    "     start it with: llama-server -m models/<model>.gguf "
+                    f"-c {recommended} --port {port} --jinja"
+                )
+    except Exception as exc:  # noqa: BLE001 - report preparation failures cleanly
+        safe_print(f"[!!] agent_filter_jobs preparation failed: {exc}")
+        failures += 1
+
+    for name, directory in (
+        ("agent_tailer", TAILER_DIR),
+        ("agent_jobnote", JOBNOTE_DIR),
+    ):
+        result = _ensure_agent_context(name, directory, refresh=refresh)
+        if result is not None and not result.ok:
+            failures += 1
+
+    if failures:
+        safe_print(f"[!!] preparation check completed with {failures} failure(s).")
+        return 2
+    safe_print("All three agent preparations are current.")
+    return 0
 
 
 def read_pasted(first_line: str = "") -> str:

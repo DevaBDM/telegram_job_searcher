@@ -9,6 +9,7 @@ Usage
     python main.py --once                      # single pass, then exit
     python main.py --save --once               # ...and also send each match to Saved Messages
     python main.py --web                       # local review UI (same walk as --review --null-first)
+    python main.py --prepare-agents --once     # prepare all agents before scanning once
 
     # manage the lists in config.yaml from the terminal
     python main.py --sources                   # show the watched channels
@@ -439,12 +440,6 @@ async def cmd_tailor(
                 safe_print(f"  - {label}: {path}")
             return 2
 
-        ok, detail = pipeline.server_reachable()
-        if not ok:
-            safe_print(f"[!!] llama-server is not reachable at {detail}")
-            safe_print("     start it first, e.g.:  llama-server -m models/<model>.gguf -c 32768 --port 1234 --jinja")
-            return 2
-
         path = pipeline.write_posting(
             body,
             link=_row_value(row, "link"),
@@ -523,11 +518,6 @@ async def cmd_note(
             body = await _fetch_post_text(saver, row)
         if not body:
             safe_print("The Telegram text could not be read; paste the listing with --posting-file.")
-            return 2
-
-        ok, detail = pipeline.server_reachable()
-        if not ok:
-            safe_print(f"[!!] llama-server is not reachable at {detail}")
             return 2
 
         path = pipeline.write_posting(
@@ -982,6 +972,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--pipeline-check", action="store_true",
         help="show the agent paths, the shared inbox and the model server status, then exit",
     )
+    agents.add_argument(
+        "--prepare-agents", action="store_true",
+        help="prepare agent_filter_jobs, agent_tailer, and agent_jobnote before the selected work",
+    )
 
     window = parser.add_argument_group("scan window")
     window.add_argument(
@@ -1194,7 +1188,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if not any((args.once, args.dry_run, args.stats, args.checkpoint, args.chats, args.review,
                     args.cleanup_saved_messages,
-                    args.web, args.tailor is not None, args.note is not None, args.pipeline_check)):
+                    args.web, args.tailor is not None, args.note is not None, args.pipeline_check,
+                    args.prepare_agents)):
             return 0
 
     try:
@@ -1214,10 +1209,15 @@ def main(argv: list[str] | None = None) -> int:
             "Saved-message history kept (nothing will be duplicated)."
         )
         if not any((args.once, args.stats, args.checkpoint, args.review, args.archive, args.web,
-                    args.cleanup_saved_messages)):
+                    args.cleanup_saved_messages, args.prepare_agents)):
             return 0
 
     try:
+        if args.prepare_agents:
+            prep_result = pipeline.prepare_agents(config)
+            if prep_result:
+                return prep_result
+
         if args.login:
             asyncio.run(cmd_login(config))
         elif args.cleanup_saved_messages:
@@ -1236,7 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
                 open_browser=args.web_browser,
             )
         elif args.pipeline_check:
-            pipeline.describe_health()
+            pipeline.describe_health(config)
         elif args.tailor is not None:
             return asyncio.run(
                 cmd_tailor(

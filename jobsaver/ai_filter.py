@@ -7,6 +7,7 @@ without the local model server or candidate-profile repository.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import importlib.util
 import sys
 from pathlib import Path
@@ -79,3 +80,26 @@ def create_filter(
         include_override_min_matches=filter_config.include_override_min_matches,
     )
     return package.Filter(settings)
+
+
+def inspect_filter(
+    ai_config: AiFilterConfig,
+    filter_config: FilterConfig,
+    config_path: str | Path,
+):
+    """Return a configured filter and its preparation status without saving."""
+    agent_path = (
+        Path(ai_config.agent_path).expanduser()
+        if ai_config.agent_path
+        else default_agent_path(config_path)
+    ).resolve()
+    package = _load_package(agent_path)
+    flt = create_filter(ai_config, filter_config, config_path)
+    prep = importlib.import_module(f"{package.__name__}.prep")
+    fresh = prep.build(flt.settings)
+    old = prep.load(prep.path_for(flt.settings.model))
+    if old is None:
+        reasons = ["no saved preparation"]
+    else:
+        reasons = prep.stale_reasons(old, fresh)
+    return flt, old, reasons

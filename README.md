@@ -489,8 +489,8 @@ it does not alter scan checkpoints or send anything to Saved Messages.
 ### Profile-aware AI filter
 
 JobSaver can use the sibling `15 - Career & Portfolio/agent_filter_jobs` as its
-primary classifier for every post. It uses the base CV/cover-letter profile and
-the current `filters.rules` from `config.yaml` as preference context; there is
+primary classifier for every post. It uses the base CV and raw-record profile,
+with the current `filters.rules` from `config.yaml` as preference context; there is
 no copied rule list to keep synchronized. If AI filtering is disabled or its
 model is unavailable, the ordered keyword rules become the fallback. Run a
 local `llama-server` at the configured endpoint (default
@@ -505,6 +505,35 @@ If the model server or agent is unavailable, JobSaver logs one warning and
 continues the run with the keyword fallback. Historical audits use the same
 AI-first order. The Rule analysis page's **Reevaluate** button remains a fast
 keyword-only re-evaluation; it does not make model requests.
+
+### Prepare the local agents before job work
+
+Before fetching, tailoring, or writing a job note, JobSaver checks the relevant
+agent's saved context against its current source files. It reports whether the
+context is current; when it is stale, it shows why and refreshes it before the
+job operation. A current context is reused. Tailor and note actions also check
+that the required model server is reachable and show how to start it if not.
+
+To check all three agents up front and then start a scan, run:
+
+```powershell
+python main.py --prepare-agents --once
+```
+
+This checks the AI classifier profile with the current ordered rules, then
+checks `agent_tailer` and `agent_jobnote`. Stale contexts are refreshed before
+the scan. With `--once`, one scan starts after preparation; without it, the
+normal continuous scan starts. If a required preparation fails, that requested
+work does not start. Each agent rebuilds its cached context only when its
+inputs changed.
+
+You can also prepare them individually from PowerShell:
+
+```powershell
+& "..\..\15 - Career & Portfolio\agent_filter_jobs\prepare.ps1"
+& "..\..\15 - Career & Portfolio\agent_tailer\prepare.ps1"
+& "..\agent_jobnote\prepare.ps1"
+```
 
 ---
 

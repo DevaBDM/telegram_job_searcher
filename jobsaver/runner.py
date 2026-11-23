@@ -19,6 +19,7 @@ import sys
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from telethon import TelegramClient, errors, utils
 
@@ -252,6 +253,48 @@ class JobSaver:
             return "unmatched: " + result.excluded_by
         return "unmatched: no inclusion rule matched"
 
+    def _prepare_profile_filter(self) -> None:
+        """Refresh the AI profile if needed and report server readiness once."""
+        if not self.cfg.ai_filter.enabled or self._profile_filter_failed:
+            return
+        if self._profile_filter is not None:
+            return
+        try:
+            flt = create_profile_filter(
+                self.cfg.ai_filter, self.cfg.filters, self.cfg.config_path
+            )
+            snapshot = flt.prepare()
+            if flt.rebuilt:
+                safe_print(
+                    "[outdated] agent_filter_jobs: "
+                    + "; ".join(flt.rebuild_reasons)
+                )
+                safe_print("[ready] agent_filter_jobs profile refreshed with current rules")
+            else:
+                safe_print(
+                    f"[ready] agent_filter_jobs preparation is current "
+                    f"(prepared {snapshot.created})"
+                )
+            self._profile_filter = flt
+        except Exception as exc:  # noqa: BLE001 - scans retain keyword fallback
+            self._profile_filter_failed = True
+            safe_print(f"[!!] agent_filter_jobs preparation failed: {exc}")
+            safe_print("     continuing with the configured keyword rules")
+            return
+
+        ok, detail = self._profile_filter.client.health()
+        if not ok:
+            endpoint = self.cfg.ai_filter.endpoint
+            port = urlparse(endpoint).port or 1235
+            self._profile_filter_failed = True
+            safe_print(f"[!!] AI classification server is not reachable at {endpoint}")
+            safe_print(
+                "     start it with: llama-server -m models/<model>.gguf "
+                f"-c <context-from-prepare> --port {port} --jinja"
+            )
+            safe_print("     continuing this fetch with the keyword-rule fallback")
+            log.warning("agent_filter_jobs server is unavailable: %s", detail)
+
     async def _classify_text(self, text: str) -> tuple[MatchResult, str]:
         """Prefer the profile-aware AI; use exact rules when it is unavailable."""
         rules_result = self.matcher.match(text)
@@ -260,20 +303,18 @@ class JobSaver:
             return rules_result, rules_reason
         if not self.cfg.ai_filter.enabled:
             return rules_result, "keyword rules (AI filter disabled): " + rules_reason
+        self._prepare_profile_filter()
         if self._profile_filter_failed:
-            return rules_result, "keyword rules (AI filter unavailable): " + rules_reason
+            return rules_result, "keyword fallback (agent_filter_jobs unavailable): " + rules_reason
 
         try:
-            if self._profile_filter is None:
-                self._profile_filter = create_profile_filter(
-                    self.cfg.ai_filter, self.cfg.filters, self.cfg.config_path
-                )
+            assert self._profile_filter is not None
             decision = await asyncio.to_thread(self._profile_filter.classify, text)
         except Exception as exc:  # noqa: BLE001 - preserve the keyword-only scan path
             self._profile_filter_failed = True
             log.warning(
-                "agent_filter_jobs unavailable; using keyword rules for the rest of this run (%s)",
-                type(exc).__name__,
+                "agent_filter_jobs unavailable; using keyword rules for the rest of this run: %s",
+                exc,
             )
             return rules_result, "keyword fallback (agent_filter_jobs unavailable): " + rules_reason
 
@@ -321,6 +362,7 @@ class JobSaver:
         """Audit a historical time range without changing checkpoints or review rows."""
         if end < start:
             raise ConfigError("Audit end date must be the same as or later than its start date.")
+        self._prepare_profile_filter()
         await self.client.connect()
         try:
             await self.ensure_authorized()
@@ -859,6 +901,7 @@ class JobSaver:
 
     async def run(self, once: bool = False) -> None:
         try:
+            self._prepare_profile_filter()
             await self.connect()
             if self.cfg.runtime.dry_run:
                 mode, destination = "DRY-RUN", "nothing (dry run)"
