@@ -394,6 +394,15 @@ def _deadline_cell(value: Any) -> str:
     return _e(text)
 
 
+def _score_cell(value: Any) -> str:
+    if value is None:
+        return '<span class="none">—</span>'
+    try:
+        return f"{float(value):.2f}"
+    except (TypeError, ValueError):
+        return '<span class="none">—</span>'
+
+
 def _badges(entry: Mapping[str, Any]) -> str:
     chips = []
     if entry.get("tailored"):
@@ -743,7 +752,8 @@ def render_review(
 </div>
 <p class="hint">
   Same walk as <code>--review --null-first</code>: posts with no deadline first
-  (oldest posted first), then dated posts by deadline.
+  (oldest posted first), then dated posts by deadline, within descending match
+  score groups. Higher scores are reviewed first; deadline breaks score ties.
   Keys work anywhere except inside a text field.
 </p>
 """
@@ -789,7 +799,8 @@ def render_review(
             )
             items.append(
                 f'<li><a href="{_e(href)}">{_e(_value(item, "chat_title"))}</a>'
-                f' <span class="sub">deadline={_e(_value(item, "deadline") or "unknown")} · '
+                f' <span class="sub">score={_score_cell(_value(item, "match_score"))} · '
+                f'deadline={_e(_value(item, "deadline") or "unknown")} · '
                 f"id={_e(item_id)}</span></li>"
             )
         upcoming_html = (
@@ -804,6 +815,8 @@ def render_review(
 
     posted = _day(_value(row, "message_date")) or "unknown"
     deadline_value = str(_value(row, "deadline", "") or "")[:10]
+    score_value = _value(row, "match_score")
+    score_display = _score_cell(score_value) + (" / 1.00" if score_value is not None else "")
     deadline_editor = "" if trashed else f"""
   <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:12px">
     {_hidden_filters(token, view, query, channel)}
@@ -827,6 +840,7 @@ def render_review(
         job_items.append(
             f'<li class="{current.strip()}"><a href="{_e(href)}">{_e(title)}</a>'
             f'<span class="sub">{_e(_value(item, "chat_title"))} · '
+            f'score={_score_cell(_value(item, "match_score"))} · '
             f'deadline={_e(_value(item, "deadline") or "unknown")}</span></li>'
         )
     sidebar = (
@@ -848,6 +862,7 @@ def render_review(
   </div>
   <dl class="meta" style="margin-top:12px">
     <dt>matched rule</dt><dd>{_e(_value(row, "matched"))}</dd>
+    <dt>match score</dt><dd>{score_display} <span class="sub">profile fit, not hiring odds</span></dd>
     <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
     <dt>posted</dt><dd>{_e(posted)}</dd>
     {trashed_at}

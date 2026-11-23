@@ -63,6 +63,7 @@ class MatchResult:
     excluded_by: Optional[str] = None
     matched_keywords: Tuple[str, ...] = ()
     rule_hits: Tuple[str, ...] = ()
+    match_score: Optional[float] = None
 
     @property
     def matched(self) -> bool:

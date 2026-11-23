@@ -73,6 +73,7 @@ def create_filter(
         endpoint=ai_config.endpoint,
         model=ai_config.model,
         timeout=ai_config.timeout,
+        min_include_score=ai_config.minimum_score,
         on_invalid="error",
         matching_rules=tuple(filter_config.rules),
         must_include=tuple(filter_config.must_include),

@@ -385,10 +385,11 @@ default.
 python main.py --stats
 ```
 
-### Review saved matches in deadline order
+### Review saved matches by score, then deadline
 
-`python main.py --review` walks every saved post, soonest deadline first (posts
-without a detected deadline come last). Each post is opened directly in
+`python main.py --review` walks saved posts from highest match score to lowest;
+deadline breaks ties, with unknown deadlines last. Each post shows its 0–1 score
+and deadline, and opens directly in
 Telegram Desktop through a `tg://` deep link — nothing is re-sent to Saved
 Messages during review.
 
@@ -399,13 +400,12 @@ python main.py --review
 python main.py --review --null-first
 ```
 
-`--null-first` puts the unknown-deadline posts at the front, ordered by the date
-the job was posted (oldest first), followed by the dated posts in deadline
-order. Each heading names the rule that matched instead of the Telegram message
-id, so an unknown deadline still has the posting date next to it:
+`--null-first` puts unknown-deadline posts first within each score group,
+ordered by posting date (oldest first). Each heading shows its match score,
+matched rule, deadline, and posting date:
 
 ```
-[1/395] id=17 Shegerjobs.com matched=Computer Science deadline=unknown posted=2026-11-16
+[1/395] id=17 Shegerjobs.com matched=agent_filter_jobs: INCLUDE score=0.88 deadline=unknown posted=2026-11-16
   https://t.me/shegerjobs/18067
 ```
 
@@ -499,7 +499,14 @@ local `llama-server` at the configured endpoint (default
 ```yaml
 ai_filter:
   enabled: true
+  minimum_score: 0.70
 ```
+
+The model returns only a 0–1 match score. Python makes the include/exclude
+decision using `ai_filter.minimum_score`: raise it to narrow the saved list,
+lower it to include more adjacent roles. The default is `0.70`. The review
+queue shows each score and sorts by score descending, with deadline as the
+next sort key.
 
 If the model server or agent is unavailable, JobSaver logs one warning and
 continues the run with the keyword fallback. Historical audits use the same

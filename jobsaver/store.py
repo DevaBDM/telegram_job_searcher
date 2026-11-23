@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     mode         TEXT,
     link         TEXT,
     deadline     TEXT,
+    match_score  REAL,
     archived_at  TEXT,
     deleted_at   TEXT,
     saved_at     TEXT NOT NULL,
@@ -56,6 +57,7 @@ CREATE TABLE IF NOT EXISTS scan_audit (
     decision      TEXT NOT NULL,
     reason        TEXT NOT NULL DEFAULT '',
     matched_rules TEXT NOT NULL DEFAULT '[]',
+    match_score  REAL,
     evaluated_at  TEXT NOT NULL,
     UNIQUE (chat_id, message_id)
 );
@@ -118,6 +120,21 @@ class Store:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN archived_at TEXT")
         if "deleted_at" not in saved_columns:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN deleted_at TEXT")
+        if "match_score" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN match_score REAL")
+
+        audit_columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
+        }
+        if "match_score" not in audit_columns:
+            self._conn.execute("ALTER TABLE scan_audit ADD COLUMN match_score REAL")
+        self._conn.execute(
+            "UPDATE saved_messages SET match_score = ("
+            "SELECT scan_audit.match_score FROM scan_audit "
+            "WHERE scan_audit.chat_id = saved_messages.chat_id "
+            "AND scan_audit.message_id = saved_messages.message_id) "
+            "WHERE match_score IS NULL"
+        )
 
     # ------------------------------------------------------------------ #
     def close(self) -> None:
@@ -231,6 +248,7 @@ class Store:
         mode: str,
         link: str | None,
         deadline: str | None = None,
+        match_score: float | None = None,
         replace: bool = False,
     ) -> bool:
         """Insert one row. Returns False if it was already recorded (and not replaced).
@@ -248,8 +266,8 @@ class Store:
             cursor.execute(
                 """
                 INSERT OR IGNORE INTO saved_messages
-                    (chat_id, chat_title, message_id, message_date, matched, mode, link, deadline, saved_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (chat_id, chat_title, message_id, message_date, matched, mode, link, deadline, match_score, saved_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     chat_id,
@@ -260,6 +278,7 @@ class Store:
                     mode,
                     link,
                     deadline,
+                    match_score,
                     _now(),
                 ),
             )
@@ -341,12 +360,11 @@ class Store:
     ) -> list[sqlite3.Row]:
         """Saved posts in review order.
 
-        Default: soonest deadline first, posts without a deadline last (newest
-        post first inside that group).
+        Default: highest match score first, then soonest deadline; jobs without
+        a score or deadline sort after jobs with those values.
 
-        With ``null_first``: posts without a deadline come first, ordered by
-        their posting date (oldest first), followed by the dated posts in
-        deadline order.
+        With ``null_first``: within each score group, posts without a deadline
+        come first, ordered by posting date (oldest first), then dated posts.
 
         With ``archived``: the posts hidden from the normal flow instead, most
         recently archived first. Archived posts never appear in the default
@@ -361,7 +379,9 @@ class Store:
             order = " ORDER BY archived_at DESC, id DESC"
         elif null_first:
             order = """
-                ORDER BY CASE WHEN deadline IS NULL THEN 0 ELSE 1 END,
+                ORDER BY CASE WHEN match_score IS NULL THEN 1 ELSE 0 END,
+                         match_score DESC,
+                         CASE WHEN deadline IS NULL THEN 0 ELSE 1 END,
                          CASE WHEN deadline IS NULL THEN message_date END ASC,
                          deadline,
                          message_date DESC,
@@ -369,7 +389,9 @@ class Store:
             """
         else:
             order = """
-                ORDER BY CASE WHEN deadline IS NULL THEN 1 ELSE 0 END,
+                ORDER BY CASE WHEN match_score IS NULL THEN 1 ELSE 0 END,
+                         match_score DESC,
+                         CASE WHEN deadline IS NULL THEN 1 ELSE 0 END,
                          deadline,
                          message_date DESC,
                          id
@@ -393,6 +415,7 @@ class Store:
         self, *, chat_id: int, chat_title: str, message_id: int,
         message_date: str | None, text: str, link: str | None,
         decision: str, reason: str, matched_rules: list[str] | tuple[str, ...],
+        match_score: float | None = None,
     ) -> None:
         """Upsert the full text and rule explanation for an inspected Telegram post."""
         with self._cursor() as cursor:
@@ -400,17 +423,24 @@ class Store:
                 """
                 INSERT INTO scan_audit
                     (chat_id, chat_title, message_id, message_date, text, link,
-                     decision, reason, matched_rules, evaluated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     decision, reason, matched_rules, match_score, evaluated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(chat_id, message_id) DO UPDATE SET
                     chat_title=excluded.chat_title, message_date=excluded.message_date,
                     text=excluded.text, link=excluded.link, decision=excluded.decision,
                     reason=excluded.reason, matched_rules=excluded.matched_rules,
+                    match_score=excluded.match_score,
                     evaluated_at=excluded.evaluated_at
                 """,
                 (chat_id, chat_title, message_id, message_date, text, link, decision,
-                 reason, json.dumps(list(matched_rules), ensure_ascii=False), _now()),
+                 reason, json.dumps(list(matched_rules), ensure_ascii=False), match_score, _now()),
             )
+            if match_score is not None:
+                cursor.execute(
+                    "UPDATE saved_messages SET match_score = ? "
+                    "WHERE chat_id = ? AND message_id = ?",
+                    (match_score, chat_id, message_id),
+                )
 
     def scan_audit_counts(self) -> dict[str, int]:
         counts = {"INCLUDE": 0, "EXCLUDE": 0, "UNMATCHED": 0}
@@ -485,9 +515,15 @@ class Store:
                     else:
                         reason = "unmatched: no inclusion rule matched"
                     write.execute(
-                        "UPDATE scan_audit SET decision=?, reason=?, matched_rules=?, evaluated_at=? WHERE id=?",
+                        "UPDATE scan_audit SET decision=?, reason=?, matched_rules=?, match_score=NULL, evaluated_at=? WHERE id=?",
                         (result.decision.value, reason,
                          json.dumps(rules, ensure_ascii=False), _now(), row["id"]),
+                    )
+                    write.execute(
+                        "UPDATE saved_messages SET match_score=NULL "
+                        "WHERE chat_id=(SELECT chat_id FROM scan_audit WHERE id=?) "
+                        "AND message_id=(SELECT message_id FROM scan_audit WHERE id=?)",
+                        (row["id"], row["id"]),
                     )
                     updated += 1
             offset += len(batch)
@@ -513,6 +549,7 @@ class Store:
             message_id=int(row["message_id"]), message_date=row["message_date"],
             matched=matched, mode="audit", link=row["link"],
             deadline=deadline.isoformat() if deadline else None,
+            match_score=row["match_score"],
         )
         added = self.find_saved(int(row["chat_id"]), int(row["message_id"]))
         return int(added["id"]) if added else None

@@ -88,6 +88,9 @@ ai_filter:
   endpoint: "http://127.0.0.1:1235/v1"
   model: "local"
   timeout: 30
+  # Python includes scores at or above this value; raise it to narrow results.
+  # Lower it to see more adjacent/stretch roles. Range: 0.00–1.00.
+  minimum_score: 0.70
 
 
 # ───────────────────────────────────────────────────────────────────────────

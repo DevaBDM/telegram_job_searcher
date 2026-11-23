@@ -329,6 +329,7 @@ class JobSaver:
             matched_keyword=tag,
             matched_keywords=policy_hits,
             rule_hits=policy_hits,
+            match_score=decision.score,
         )
         return ai_result, f"agent_filter_jobs {label}; {fallback_summary}"
 
@@ -356,6 +357,7 @@ class JobSaver:
             decision=result.decision.value,
             reason=reason,
             matched_rules=result.rule_hits,
+            match_score=result.match_score,
         )
 
     async def audit_history(self, start: datetime, end: datetime) -> int:
@@ -768,6 +770,7 @@ class JobSaver:
                     decision=result.decision.value,
                     reason=audit_reason,
                     matched_rules=result.rule_hits,
+                    match_score=result.match_score,
                 )
             if not result.matched:
                 if result.excluded_by:
@@ -821,6 +824,7 @@ class JobSaver:
                 mode=used_mode,
                 link=self.build_link(entity, message.id),
                 deadline=deadline_str,
+                match_score=result.match_score,
                 replace=self.cfg.runtime.replace_saved,
             )
             if not inserted:

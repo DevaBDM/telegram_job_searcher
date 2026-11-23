@@ -89,6 +89,7 @@ class AiFilterConfig:
     ))
     model: str = field(default_factory=lambda: os.environ.get("LLAMA_SERVER_MODEL", "local"))
     timeout: float = 30.0
+    minimum_score: float = 0.70
 
 
 @dataclass
@@ -396,9 +397,14 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         )).strip(),
         model=str(raw_ai_filter.get("model") or os.environ.get("LLAMA_SERVER_MODEL", "local")).strip(),
         timeout=_as_float(raw_ai_filter.get("timeout"), 30.0, "ai_filter.timeout"),
+        minimum_score=_as_float(
+            raw_ai_filter.get("minimum_score"), 0.70, "ai_filter.minimum_score"
+        ),
     )
     if ai_filter.timeout <= 0:
         raise ConfigError("ai_filter.timeout must be greater than zero.")
+    if not 0.0 <= ai_filter.minimum_score <= 1.0:
+        raise ConfigError("ai_filter.minimum_score must be between 0.0 and 1.0.")
 
     # --- saving ---------------------------------------------------------- #
     raw_saving = _section(data, "saving")

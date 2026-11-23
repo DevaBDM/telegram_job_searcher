@@ -29,7 +29,7 @@ Usage
     python main.py --reset-checkpoint --once   # forget progress, start over
     python main.py --checkpoint                # show per-chat progress
 
-    # review saved posts in deadline order and open them in Telegram Desktop
+    # review saved posts by match score, then deadline, in Telegram Desktop
     python main.py --review
     python main.py --review --null-first
     python main.py --archive                   # walk the archived posts
@@ -586,11 +586,11 @@ async def cmd_review(
             safe_print("z puts the current post back into the normal review list.")
         elif null_first:
             safe_print(
-                f"Reviewing {len(rows)} saved post(s) — posts without a deadline "
-                "first (oldest posted first)."
+                f"Reviewing {len(rows)} saved post(s) by match score, then deadline "
+                "— missing deadlines first within each score (oldest post first)."
             )
         else:
-            safe_print(f"Reviewing {len(rows)} saved post(s) in deadline order.")
+            safe_print(f"Reviewing {len(rows)} saved post(s) by match score, then deadline.")
         safe_print("Press Enter (or 'o') to open the current post in Telegram.")
 
         # ------------------------------------------------------------- helpers
@@ -787,10 +787,12 @@ async def cmd_review(
             deep_link = telegram_deep_link(link, row["chat_id"], row["message_id"])
             posted = (row["message_date"] or "")[:10] or "unknown"
             matched = (_row_value(row, "matched") or "").strip() or "unknown"
+            score = row["match_score"]
+            score_text = f"{float(score):.2f}" if score is not None else "unknown"
             mark = pipeline.badge(pipeline.entry_for(pipeline.state_key(row)))
             safe_print(
                 f"\n[{index}/{len(rows)}] id={_row_value(row, 'id', '?')} {row['chat_title']} "
-                f"matched={matched} deadline={row['deadline'] or 'unknown'} "
+                f"matched={matched} score={score_text} deadline={row['deadline'] or 'unknown'} "
                 f"posted={posted}{mark}"
             )
             safe_print(f"  {link or deep_link or '(no link available)'}")
@@ -894,7 +896,7 @@ def build_parser() -> argparse.ArgumentParser:
             "  python main.py --from 2026-11-01 --to 2026-11-16 --once\n"
             "  python main.py --from '2026-11-14 15:34:45' --mark-read --once\n"
             "  python main.py --from 2026-11-01 --replace-saved --once   # re-send already-saved posts\n"
-            "  python main.py --review          # open saved posts in deadline order\n"
+            "  python main.py --review          # score first, deadline breaks ties\n"
             "  python main.py --review --null-first   # start with missing deadlines\n"
             "  python main.py --archive         # walk the archived posts (z filed them)\n"
             "  python main.py --tailor 42 --posting-file full-posting.txt\n"
@@ -926,7 +928,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="print matches without saving them")
     parser.add_argument("--no-save", dest="save_to_telegram", action="store_false", default=None, help="record matches locally without sending them to Saved Messages (default)")
     parser.add_argument("--save", dest="save_to_telegram", action="store_true", help="also send every match to Saved Messages")
-    parser.add_argument("--review", action="store_true", help="review saved posts in deadline order; Enter/o opens the post, n skips to the next one, x deletes it, z archives it, a tailors it, j writes the note")
+    parser.add_argument("--review", action="store_true", help="review saved posts by match score, then deadline; Enter/o opens the post, n skips to the next one, x deletes it, z archives it, a tailors it, j writes the note")
     parser.add_argument("--web", action="store_true", help="open the review UI in a browser (same walk and keys as --review --null-first)")
     parser.add_argument("--web-port", type=int, default=8765, metavar="PORT", help="with --web: listening port (default 8765)")
     parser.add_argument("--web-host", default="0.0.0.0", metavar="HOST", help="with --web: bind address (default 0.0.0.0; use --web-private for loopback only)")
