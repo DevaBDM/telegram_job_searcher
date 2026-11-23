@@ -25,7 +25,8 @@ from telethon import TelegramClient, errors, utils
 from .config import AppConfig, ConfigError
 from .console import safe_print
 from .deadline import extract_deadline
-from .matcher import KeywordMatcher, MatchResult
+from .matcher import Decision, KeywordMatcher, MatchResult
+from .ai_filter import create_filter as create_profile_filter
 from .store import Store
 
 log = logging.getLogger("jobsaver")
@@ -102,6 +103,8 @@ class JobSaver:
     def __init__(self, config: AppConfig):
         self.cfg = config
         self.matcher = KeywordMatcher(config.filters)
+        self._profile_filter = None
+        self._profile_filter_failed = False
         self.store = Store(config.database)
         self.client = TelegramClient(
             str(config.telegram.session_path),
@@ -249,6 +252,45 @@ class JobSaver:
             return "unmatched: " + result.excluded_by
         return "unmatched: no inclusion rule matched"
 
+    async def _classify_text(self, text: str) -> tuple[MatchResult, str]:
+        """Prefer the profile-aware AI; use exact rules when it is unavailable."""
+        rules_result = self.matcher.match(text)
+        rules_reason = self._audit_reason(rules_result, self.cfg.filters.exclude_symbol)
+        if not text.strip():
+            return rules_result, rules_reason
+        if not self.cfg.ai_filter.enabled:
+            return rules_result, "keyword rules (AI filter disabled): " + rules_reason
+        if self._profile_filter_failed:
+            return rules_result, "keyword rules (AI filter unavailable): " + rules_reason
+
+        try:
+            if self._profile_filter is None:
+                self._profile_filter = create_profile_filter(
+                    self.cfg.ai_filter, self.cfg.filters, self.cfg.config_path
+                )
+            decision = await asyncio.to_thread(self._profile_filter.classify, text)
+        except Exception as exc:  # noqa: BLE001 - preserve the keyword-only scan path
+            self._profile_filter_failed = True
+            log.warning(
+                "agent_filter_jobs unavailable; using keyword rules for the rest of this run (%s)",
+                type(exc).__name__,
+            )
+            return rules_result, "keyword fallback (agent_filter_jobs unavailable): " + rules_reason
+
+        label = "INCLUDE" if decision.include else "EXCLUDE"
+        tag = f"agent_filter_jobs: {label}"
+        policy_hits = (tag,) + tuple(rules_result.rule_hits)
+        fallback_summary = f"keyword fallback would be {rules_result.decision.value.lower()}"
+        if rules_result.rule_hits:
+            fallback_summary += " (" + ", ".join(rules_result.rule_hits) + ")"
+        ai_result = MatchResult(
+            decision=Decision.INCLUDE if decision.include else Decision.EXCLUDE,
+            matched_keyword=tag,
+            matched_keywords=policy_hits,
+            rule_hits=policy_hits,
+        )
+        return ai_result, f"agent_filter_jobs {label}; {fallback_summary}"
+
     @staticmethod
     def message_text(message: Any) -> str:
         """Original post text with hidden Telegram text-entity URLs included."""
@@ -260,9 +302,9 @@ class JobSaver:
         missing = [url for url in entity_urls if url not in body]
         return body + ("\n" + "\n".join(missing) if missing else "")
 
-    def audit_message(self, entity: Any, chat_id: int, title: str, message: Any) -> None:
+    async def audit_message(self, entity: Any, chat_id: int, title: str, message: Any) -> None:
         text = self.message_text(message)
-        result = self.matcher.match(text)
+        result, reason = await self._classify_text(text)
         self.store.record_scan_audit(
             chat_id=chat_id,
             chat_title=title,
@@ -271,7 +313,7 @@ class JobSaver:
             text=text,
             link=self.build_link(entity, message.id),
             decision=result.decision.value,
-            reason=self._audit_reason(result, self.cfg.filters.exclude_symbol),
+            reason=reason,
             matched_rules=result.rule_hits,
         )
 
@@ -305,7 +347,7 @@ class JobSaver:
                             break
                         if message.date < start or getattr(message, "action", None) is not None:
                             continue
-                        self.audit_message(entity, chat_id, title, message)
+                        await self.audit_message(entity, chat_id, title, message)
                         count += 1
                     if stop_at_end or len(batch) < self.cfg.scan.max_history_messages:
                         break
@@ -672,7 +714,7 @@ class JobSaver:
                 continue
 
             message_text = self.message_text(message)
-            result = self.matcher.match(message_text)
+            result, audit_reason = await self._classify_text(message_text)
             if not self.cfg.runtime.dry_run:
                 self.store.record_scan_audit(
                     chat_id=chat_id,
@@ -682,7 +724,7 @@ class JobSaver:
                     text=message_text,
                     link=self.build_link(entity, message.id),
                     decision=result.decision.value,
-                    reason=self._audit_reason(result, self.cfg.filters.exclude_symbol),
+                    reason=audit_reason,
                     matched_rules=result.rule_hits,
                 )
             if not result.matched:

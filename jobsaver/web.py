@@ -950,20 +950,20 @@ def render_analysis(
 <section class="card">
   <h2>Rule analysis</h2>
   <p>Posts examined: {sum(counts.values())} · Included: {counts.get('INCLUDE', 0)} · Excluded: {counts.get('EXCLUDE', 0)} · Unmatched: {counts.get('UNMATCHED', 0)}</p>
-  <p class="hint">Each result keeps the original post text and every matching rule. Change rules, then reevaluate to see what the same posts would do now.</p>
+  <p class="hint">The AI classifier is primary during scans. This editor controls the fallback rules; reevaluating here runs the keyword matcher only, without model requests.</p>
   <form method="post" action="/analysis/rules/action">
     {_token_input(token)}
     <label for="analysis-rules"><strong>Ordered rules</strong> (one per line; prefix exclusions with !)</label>
     <textarea id="analysis-rules" name="rules" spellcheck="false">{_e(chr(10).join(rules))}</textarea>
-    <div class="row"><button class="primary" type="submit">Save rules and reevaluate</button></div>
+    <div class="row"><button class="primary" type="submit">Save rules and reevaluate with fallback</button></div>
   </form>
   <form method="post" action="/analysis/recheck/action" style="margin-top:8px">
-    {_token_input(token)}<button type="submit">Reevaluate all audited posts with current rules</button>
+    {_token_input(token)}<button type="submit">Reevaluate all audited posts with fallback rules</button>
   </form>
 </section>
 <section class="card">
   <h2>Audit older Telegram posts</h2>
-  <p>Fetch the original posts from your configured channels and record their decision without changing the review list or scan checkpoints. Results are saved locally and can be rerun safely.</p>
+  <p>Fetch posts from your configured channels and classify them with agent_filter_jobs when enabled; the keyword rules are the fallback. This does not change the review list or scan checkpoints. Results are saved locally and can be rerun safely.</p>
   <form method="post" action="/analysis/rescan/action" class="search">
     {_token_input(token)}
     <label>From <input type="date" name="from" value="{_e(from_date)}" required></label>
@@ -1717,14 +1717,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self.server.config.filters.rules = rules
             with self._store() as store:
                 updated = store.reevaluate_scan_audit(new_matcher)
-        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Saved {len(rules)} rules and reevaluated {updated} posts.'})}")
+        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Saved {len(rules)} rules and reevaluated {updated} posts with keyword fallback.'})}")
 
     def _reevaluate_analysis(self, token: str) -> None:
         with self.server.analysis_lock:
             matcher = KeywordMatcher(self.server.config.filters)
             with self._store() as store:
                 updated = store.reevaluate_scan_audit(matcher)
-        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Reevaluated {updated} posts with the current rules.'})}")
+        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Reevaluated {updated} posts with keyword fallback rules.'})}")
 
     def _analysis_item_action(self, path: str, form: Mapping[str, str], token: str) -> None:
         try:

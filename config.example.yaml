@@ -77,6 +77,18 @@ filters:
   # - "ethiopia"
   # - "addis ababa"
 
+ai_filter:
+  # Primary profile-aware classifier for every post. When disabled or its
+  # model cannot be reached, JobSaver uses filters.rules as the fallback.
+  # The current rules are passed to the agent as user-preference context.
+  enabled: false
+  # Leave empty to use the sibling vault path:
+  # 15 - Career & Portfolio/agent_filter_jobs
+  agent_path: ""
+  endpoint: "http://127.0.0.1:1235/v1"
+  model: "local"
+  timeout: 30
+
 
 # ───────────────────────────────────────────────────────────────────────────
 #  Which slice of history to read

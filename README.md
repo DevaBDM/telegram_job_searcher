@@ -486,6 +486,26 @@ Future scans are audited automatically. Use the historical date-range audit on
 that page to fetch and analyze posts scanned before this audit feature existed;
 it does not alter scan checkpoints or send anything to Saved Messages.
 
+### Profile-aware AI filter
+
+JobSaver can use the sibling `15 - Career & Portfolio/agent_filter_jobs` as its
+primary classifier for every post. It uses the base CV/cover-letter profile and
+the current `filters.rules` from `config.yaml` as preference context; there is
+no copied rule list to keep synchronized. If AI filtering is disabled or its
+model is unavailable, the ordered keyword rules become the fallback. Run a
+local `llama-server` at the configured endpoint (default
+`http://127.0.0.1:1235/v1`) and set:
+
+```yaml
+ai_filter:
+  enabled: true
+```
+
+If the model server or agent is unavailable, JobSaver logs one warning and
+continues the run with the keyword fallback. Historical audits use the same
+AI-first order. The Rule analysis page's **Reevaluate** button remains a fast
+keyword-only re-evaluation; it does not make model requests.
+
 ---
 
 ## From review to a tailored CV and a job note

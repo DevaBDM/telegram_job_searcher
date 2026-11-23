@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, List
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -263,6 +264,56 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(counts, {"INCLUDE": 2, "EXCLUDE": 1, "UNMATCHED": 1})
         ignored = saver.store.scan_audit_jobs(decision="UNMATCHED")
         self.assertTrue(any(row["text"] == "We need a Java developer" for row in ignored))
+
+    def test_profile_filter_is_primary_and_rules_are_fallback_only(self):
+        class FakeProfileFilter:
+            def __init__(self):
+                self.postings = []
+
+            def classify(self, posting):
+                self.postings.append(posting)
+                include = posting.startswith("Unpaid")
+                return SimpleNamespace(include=include, label="INCLUDE" if include else "EXCLUDE")
+
+        saver = self.make_saver(runtime=RuntimeConfig())
+        saver.cfg.ai_filter.enabled = True
+        fake_filter = FakeProfileFilter()
+        saver._profile_filter = fake_filter
+        saver.client = FakeClient([
+            make_message(1, "Unpaid Python internship"),  # AI overrides keyword exclusion
+            make_message(2, "Accountant, prepare monthly reports"),  # AI excludes unmatched
+            make_message(3, "Hiring Python backend developer"),  # AI overrides keyword inclusion
+        ])
+
+        self.assertEqual(asyncio.run(saver.scan_chat(self.channel)), 1)
+        self.assertEqual(fake_filter.postings, [
+            "Unpaid Python internship",
+            "Accountant, prepare monthly reports",
+            "Hiring Python backend developer",
+        ])
+        counts = saver.store.scan_audit_counts()
+        self.assertEqual(counts, {"INCLUDE": 1, "EXCLUDE": 2, "UNMATCHED": 0})
+        row = saver.store.scan_audit_jobs(decision="INCLUDE")[0]
+        self.assertIn("agent_filter_jobs INCLUDE", row["reason"])
+        self.assertIn("fallback would be exclude", row["reason"])
+
+    def test_ai_filter_failure_falls_back_to_rules_and_logs_once(self):
+        saver = self.make_saver(runtime=RuntimeConfig())
+        saver.cfg.ai_filter.enabled = True
+        saver.client = FakeClient([
+            make_message(1, "Hiring Python backend developer"),
+            make_message(2, "Java developer opening"),
+        ])
+        with patch("jobsaver.runner.create_profile_filter", side_effect=ConnectionError("offline")):
+            self.assertEqual(asyncio.run(saver.scan_chat(self.channel)), 1)
+
+        self.assertEqual(saver.store.count_saved(), 1)
+        rows = saver.store.scan_audit_jobs()
+        self.assertTrue(any("keyword fallback (agent_filter_jobs unavailable)" in row["reason"] for row in rows))
+        self.assertEqual(
+            saver.store.scan_audit_counts(),
+            {"INCLUDE": 1, "EXCLUDE": 0, "UNMATCHED": 1},
+        )
 
     def test_local_only_by_default_forwards_nothing(self):
         saver = self.make_saver(runtime=RuntimeConfig())

@@ -79,6 +79,19 @@ class FilterConfig:
 
 
 @dataclass
+class AiFilterConfig:
+    """Primary profile-aware classifier with keyword-rule fallback."""
+
+    enabled: bool = False
+    agent_path: str = ""
+    endpoint: str = field(default_factory=lambda: os.environ.get(
+        "LLAMA_SERVER_URL", "http://127.0.0.1:1235/v1"
+    ))
+    model: str = field(default_factory=lambda: os.environ.get("LLAMA_SERVER_MODEL", "local"))
+    timeout: float = 30.0
+
+
+@dataclass
 class SavingConfig:
     mode: str = "auto"
     destination: str = "me"
@@ -125,6 +138,7 @@ class AppConfig:
     log_file: str = "logs/jobsaver.log"
     scan: ScanConfig = field(default_factory=ScanConfig)
     config_path: str = "config.yaml"
+    ai_filter: AiFilterConfig = field(default_factory=AiFilterConfig)
 
 
 # --------------------------------------------------------------------------- #
@@ -183,6 +197,15 @@ def _as_int(value: Any, default: int, field_name: str) -> int:
         return int(value)
     except (TypeError, ValueError):
         raise ConfigError(f"'{field_name}' must be an integer, got {value!r}.") from None
+
+
+def _as_float(value: Any, default: float, field_name: str) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise ConfigError(f"'{field_name}' must be a number, got {value!r}.") from None
 
 
 def parse_timezone(name: str) -> tzinfo:
@@ -360,6 +383,23 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
     if not filters.exclude_symbol:
         raise ConfigError("filters.exclude_symbol must not be empty.")
 
+    # --- profile-aware AI filter ---------------------------------------- #
+    raw_ai_filter = _section(data, "ai_filter")
+    ai_filter = AiFilterConfig(
+        enabled=_as_bool(raw_ai_filter.get("enabled"), False),
+        agent_path=(
+            resolve_path(str(raw_ai_filter.get("agent_path")).strip())
+            if raw_ai_filter.get("agent_path") else ""
+        ),
+        endpoint=str(raw_ai_filter.get("endpoint") or os.environ.get(
+            "LLAMA_SERVER_URL", "http://127.0.0.1:1235/v1"
+        )).strip(),
+        model=str(raw_ai_filter.get("model") or os.environ.get("LLAMA_SERVER_MODEL", "local")).strip(),
+        timeout=_as_float(raw_ai_filter.get("timeout"), 30.0, "ai_filter.timeout"),
+    )
+    if ai_filter.timeout <= 0:
+        raise ConfigError("ai_filter.timeout must be greater than zero.")
+
     # --- saving ---------------------------------------------------------- #
     raw_saving = _section(data, "saving")
     mode = str(raw_saving.get("mode") or "auto").strip().lower()
@@ -440,4 +480,5 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         log_file=log_file,
         scan=scan,
         config_path=str(config_path.resolve()),
+        ai_filter=ai_filter,
     )
