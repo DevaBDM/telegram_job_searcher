@@ -506,7 +506,10 @@ The model returns only a 0–1 match score. Python makes the include/exclude
 decision using `ai_filter.minimum_score`: raise it to narrow the saved list,
 lower it to include more adjacent roles. The default is `0.70`. The review
 queue shows each score and sorts by score descending, with deadline as the
-next sort key.
+next sort key. The Rule analysis page shows each post's score and has a slider
+for this cutoff. Applying it immediately reclassifies scored audit posts,
+updates the active review queue, and opens the refreshed list without another
+model run. Jobs intentionally archived or moved to Trash stay there.
 
 If the model server or agent is unavailable, JobSaver logs one warning and
 continues the run with the keyword fallback. Historical audits use the same

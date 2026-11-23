@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     link         TEXT,
     deadline     TEXT,
     match_score  REAL,
+    score_hidden INTEGER NOT NULL DEFAULT 0,
     archived_at  TEXT,
     deleted_at   TEXT,
     saved_at     TEXT NOT NULL,
@@ -122,6 +123,10 @@ class Store:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN deleted_at TEXT")
         if "match_score" not in saved_columns:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN match_score REAL")
+        if "score_hidden" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN score_hidden INTEGER NOT NULL DEFAULT 0"
+            )
 
         audit_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
@@ -286,7 +291,8 @@ class Store:
 
     def count_saved(self) -> int:
         row = self._conn.execute(
-            "SELECT COUNT(*) AS n FROM saved_messages WHERE deleted_at IS NULL"
+            "SELECT COUNT(*) AS n FROM saved_messages "
+            "WHERE deleted_at IS NULL AND (archived_at IS NOT NULL OR score_hidden = 0)"
         ).fetchone()
         return int(row["n"]) if row else 0
 
@@ -373,7 +379,7 @@ class Store:
         where = (
             " WHERE archived_at IS NOT NULL AND deleted_at IS NULL"
             if archived
-            else " WHERE archived_at IS NULL AND deleted_at IS NULL"
+            else " WHERE archived_at IS NULL AND deleted_at IS NULL AND score_hidden = 0"
         )
         if archived:
             order = " ORDER BY archived_at DESC, id DESC"
@@ -429,7 +435,7 @@ class Store:
                     chat_title=excluded.chat_title, message_date=excluded.message_date,
                     text=excluded.text, link=excluded.link, decision=excluded.decision,
                     reason=excluded.reason, matched_rules=excluded.matched_rules,
-                    match_score=excluded.match_score,
+                    match_score=COALESCE(excluded.match_score, scan_audit.match_score),
                     evaluated_at=excluded.evaluated_at
                 """,
                 (chat_id, chat_title, message_id, message_date, text, link, decision,
@@ -515,19 +521,67 @@ class Store:
                     else:
                         reason = "unmatched: no inclusion rule matched"
                     write.execute(
-                        "UPDATE scan_audit SET decision=?, reason=?, matched_rules=?, match_score=NULL, evaluated_at=? WHERE id=?",
+                        "UPDATE scan_audit SET decision=?, reason=?, matched_rules=?, evaluated_at=? WHERE id=?",
                         (result.decision.value, reason,
                          json.dumps(rules, ensure_ascii=False), _now(), row["id"]),
-                    )
-                    write.execute(
-                        "UPDATE saved_messages SET match_score=NULL "
-                        "WHERE chat_id=(SELECT chat_id FROM scan_audit WHERE id=?) "
-                        "AND message_id=(SELECT message_id FROM scan_audit WHERE id=?)",
-                        (row["id"], row["id"]),
                     )
                     updated += 1
             offset += len(batch)
         return updated
+
+    def apply_score_threshold(self, minimum_score: float) -> dict[str, int]:
+        """Reclassify stored model scores and reconcile the active review queue."""
+        if not 0.0 <= float(minimum_score) <= 1.0:
+            raise ValueError("minimum_score must be between 0.0 and 1.0")
+        threshold = float(minimum_score)
+        scored = list(self._conn.execute(
+            "SELECT * FROM scan_audit WHERE match_score IS NOT NULL ORDER BY id"
+        ))
+        included = 0
+        for row in scored:
+            score = float(row["match_score"])
+            is_included = score >= threshold
+            decision = "INCLUDE" if is_included else "EXCLUDE"
+            included += int(is_included)
+            rules = json.loads(row["matched_rules"] or "[]")
+            rules = [rule for rule in rules if not str(rule).startswith("agent_filter_jobs:")]
+            rules.insert(0, f"agent_filter_jobs: {decision}")
+            old_reason = str(row["reason"] or "")
+            fallback = old_reason.split("; ", 1)[1] if "; " in old_reason else "keyword fallback not recorded"
+            relation = "meets" if is_included else "is below"
+            reason = f"score {score:.2f} {relation} minimum {threshold:.2f}; {fallback}"
+            self._conn.execute(
+                "UPDATE scan_audit SET decision=?, reason=?, matched_rules=? WHERE id=?",
+                (decision, reason, json.dumps(rules, ensure_ascii=False), row["id"]),
+            )
+
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET score_hidden = CASE "
+                "WHEN match_score >= ? THEN 0 ELSE 1 END "
+                "WHERE match_score IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL",
+                (threshold,),
+            )
+
+        added = 0
+        for row in scored:
+            if float(row["match_score"]) < threshold:
+                continue
+            existing = self.find_saved(int(row["chat_id"]), int(row["message_id"]))
+            if existing is not None:
+                continue  # Preserve deliberate archive and Trash actions.
+            if self.promote_scan_audit(int(row["id"])) is not None:
+                added += 1
+
+        active = self._conn.execute(
+            "SELECT COUNT(*) FROM saved_messages WHERE archived_at IS NULL "
+            "AND deleted_at IS NULL AND score_hidden = 0"
+        ).fetchone()[0]
+        hidden = self._conn.execute(
+            "SELECT COUNT(*) FROM saved_messages WHERE archived_at IS NULL "
+            "AND deleted_at IS NULL AND score_hidden = 1"
+        ).fetchone()[0]
+        return {"included": included, "added": added, "active": int(active), "hidden": int(hidden)}
 
     def promote_scan_audit(self, audit_id: int, exclude_symbol: str = "!") -> Optional[int]:
         """Add an included audit post to the review queue, without sending to Telegram."""
@@ -538,6 +592,11 @@ class Store:
         if existing:
             self.restore_deleted(int(row["chat_id"]), int(row["message_id"]))
             self.archive_saved(int(row["chat_id"]), int(row["message_id"]), archived=False)
+            with self._cursor() as cursor:
+                cursor.execute(
+                    "UPDATE saved_messages SET score_hidden=0 WHERE chat_id=? AND message_id=?",
+                    (int(row["chat_id"]), int(row["message_id"])),
+                )
             return int(existing["id"])
         matched = [
             rule for rule in json.loads(row["matched_rules"] or "[]")

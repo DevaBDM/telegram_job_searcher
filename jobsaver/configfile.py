@@ -201,3 +201,57 @@ def write_list(
         )
 
     _write(path, lines, eol, trailing_newline)
+
+
+def write_scalar(
+    path: str | Path,
+    key: str,
+    value: float,
+    section: Optional[str] = None,
+) -> None:
+    """Replace a numeric YAML setting in place while preserving comments."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ConfigFileError(f"'{key}' must be a number.")
+    path = Path(path)
+    lines, eol, trailing_newline = _read(path)
+    indent = 2 if section is not None else 0
+    header = -1
+    if section is None:
+        header = _find_header(lines, key, 0)
+    else:
+        section_header = _find_header(lines, section, 0)
+        if section_header < 0:
+            raise ConfigFileError(f"{path} has no '{section}:' section.")
+        end = _section_end(lines, section_header)
+        for index in range(section_header + 1, end):
+            line = lines[index]
+            if _is_blank_or_comment(line):
+                continue
+            if _indent(line) == indent and line.strip().startswith(f"{key}:"):
+                header = index
+                break
+
+    rendered = f"{' ' * indent}{key}: {float(value):.2f}"
+    if header >= 0:
+        original = lines[header]
+        comment = ""
+        if "#" in original:
+            comment = "  #" + original.split("#", 1)[1]
+        lines[header] = rendered + comment
+    else:
+        if section is None:
+            raise ConfigFileError(f"{path} has no '{key}:' setting to edit.")
+        section_header = _find_header(lines, section, 0)
+        lines.insert(section_header + 1, rendered)
+
+    new_text = eol.join(lines) + (eol if trailing_newline else "")
+    try:
+        parsed = yaml.safe_load(new_text) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigFileError(f"Refusing to write {path}: invalid YAML ({exc}).") from exc
+    node = parsed
+    for part in _key_path(section, key):
+        node = node.get(part) if isinstance(node, dict) else None
+    if node is None or float(node) != float(value):
+        raise ConfigFileError(f"Refusing to write {path}: '{key}' did not round-trip.")
+    _write(path, lines, eol, trailing_newline)

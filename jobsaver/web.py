@@ -52,7 +52,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 
 from . import pipeline
 from .config import AppConfig
-from .configfile import ConfigFileError, write_list
+from .configfile import ConfigFileError, write_list, write_scalar
 from .links import telegram_deep_link
 from .matcher import KeywordMatcher
 from . import runner as runner_module
@@ -90,6 +90,7 @@ input[type=search], select, textarea {
   border-radius: 6px; padding: 7px 10px; font: inherit; }
 select { min-height: 42px; }
 input[type=search] { min-width: 220px; }
+input[type=range] { width: min(420px, 65vw); accent-color: #1f6feb; }
 input[type=date] { background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
   border-radius: 6px; padding: 7px 10px; font: inherit; min-height: 42px; }
 textarea { width: 100%; min-height: 220px; font-family: ui-monospace, Consolas, monospace;
@@ -915,6 +916,7 @@ def render_analysis(
     rules: list[str], decision: str = "", query: str = "", message: str = "",
     from_date: str = "", to_date: str = "", total: int = 0,
     page: int = 1, page_size: int = 100,
+    minimum_score: float = 0.70,
 ) -> bytes:
     nav = []
     for key, label in (("", "All"), ("INCLUDE", "Included"), ("EXCLUDE", "Excluded"), ("UNMATCHED", "Unmatched")):
@@ -927,7 +929,9 @@ def render_analysis(
         matched = json.loads(str(row.get("matched_rules") or "[]"))
         saved_id = row.get("_saved_row_id")
         saved_deleted = bool(row.get("_saved_deleted"))
+        saved_score_hidden = bool(row.get("_saved_score_hidden"))
         link = str(row.get("link") or "")
+        match_score = row.get("match_score")
         local_action = ""
         if result == "INCLUDE" and (not saved_id or saved_deleted or row.get("_saved_archived")):
             local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
@@ -941,11 +945,17 @@ def render_analysis(
                   <button class="danger" type="submit">Trash false positive</button></form>'''
         elif saved_deleted:
             local_action = '<span class="muted">Already in Trash</span>'
+        if saved_score_hidden:
+            local_action = (
+                '<span class="muted">Below cutoff · hidden from active jobs</span> '
+                + local_action
+            )
         text = str(row.get("text") or "")
         cards.append(f'''
 <article class="card audit-card">
   <div class="row"><strong class="channel">{_e(row.get('chat_title') or 'Unknown channel')}</strong>
     <span class="chip {'ok' if result == 'INCLUDE' else 'warn' if result == 'EXCLUDE' else ''}">{_e(result)}</span>
+    <span class="chip">score {_score_cell(match_score)}</span>
     <span class="sub">#{_e(row.get('message_id'))} · {_e(row.get('message_date') or '')}</span></div>
   <p><strong>Why:</strong> {_e(row.get('reason') or '')}</p>
   <p><strong>Rules that matched:</strong> {_e(', '.join(matched) if matched else 'none')}</p>
@@ -974,6 +984,18 @@ def render_analysis(
   </form>
   <form method="post" action="/analysis/recheck/action" style="margin-top:8px">
     {_token_input(token)}<button type="submit">Reevaluate all audited posts with fallback rules</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Match score cutoff</h2>
+  <p>Scores are profile-fit estimates from 0 to 1. Python includes scored posts at or above the cutoff. Moving it updates the audit decisions and active review list from scores already stored; it does not call the model again.</p>
+  <form method="post" action="/analysis/score/action" class="row">
+    {_token_input(token)}
+    <label for="minimum-score">Minimum score</label>
+    <input id="minimum-score" type="range" name="minimum_score" min="0" max="1" step="0.01" value="{minimum_score:.2f}"
+      oninput="document.getElementById('minimum-score-value').textContent=Number(this.value).toFixed(2)">
+    <output id="minimum-score-value">{minimum_score:.2f}</output>
+    <button class="primary" type="submit">Apply and refresh active jobs</button>
   </form>
 </section>
 <section class="card">
@@ -1527,6 +1549,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._save_analysis_rules(form, token)
             elif method == "POST" and path == "/analysis/recheck/action":
                 self._reevaluate_analysis(token)
+            elif method == "POST" and path == "/analysis/score/action":
+                self._save_score_threshold(form, token)
             elif method == "POST" and path == "/analysis/rescan/action":
                 self._rescan_analysis(form, token)
             elif method == "POST" and path.startswith("/analysis/item/") and path.endswith("/action"):
@@ -1703,6 +1727,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 item["_saved_row_id"] = int(saved["id"]) if saved else None
                 item["_saved_deleted"] = bool(saved["deleted_at"]) if saved else False
                 item["_saved_archived"] = bool(saved["archived_at"]) if saved else False
+                item["_saved_score_hidden"] = bool(saved["score_hidden"]) if saved else False
                 rows.append(item)
         today = datetime.now(self.server.config.scan.tz).date()
         self._send(200, render_analysis(
@@ -1710,6 +1735,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             decision=decision, query=query, message=message or params.get("msg", ""),
             from_date=(today - timedelta(days=120)).isoformat(), to_date=today.isoformat(),
             total=total, page=page, page_size=page_size,
+            minimum_score=self.server.config.ai_filter.minimum_score,
         ))
 
     def _save_analysis_rules(self, form: Mapping[str, str], token: str) -> None:
@@ -1740,6 +1766,37 @@ class ReviewHandler(BaseHTTPRequestHandler):
             with self._store() as store:
                 updated = store.reevaluate_scan_audit(matcher)
         self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Reevaluated {updated} posts with keyword fallback rules.'})}")
+
+    def _save_score_threshold(self, form: Mapping[str, str], token: str) -> None:
+        try:
+            minimum_score = float(form.get("minimum_score", ""))
+        except (TypeError, ValueError):
+            self._error_page(400, "Choose a score from 0.00 to 1.00.", token)
+            return
+        if not 0.0 <= minimum_score <= 1.0:
+            self._error_page(400, "Choose a score from 0.00 to 1.00.", token)
+            return
+        minimum_score = round(minimum_score, 2)
+        with self.server.analysis_lock:
+            try:
+                write_scalar(
+                    self.server.config.config_path,
+                    "minimum_score",
+                    minimum_score,
+                    "ai_filter",
+                )
+            except ConfigFileError as exc:
+                self._error_page(400, f"Score cutoff was not saved: {exc}", token)
+                return
+            self.server.config.ai_filter.minimum_score = minimum_score
+            with self._store() as store:
+                changed = store.apply_score_threshold(minimum_score)
+        msg = (
+            f"Cutoff set to {minimum_score:.2f}. Active review list refreshed: "
+            f"{changed['active']} jobs ({changed['added']} newly added; "
+            f"{changed['hidden']} below cutoff)."
+        )
+        self._redirect(f"/?{urlencode({'t': token, 'msg': msg})}")
 
     def _analysis_item_action(self, path: str, form: Mapping[str, str], token: str) -> None:
         try:
