@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import main  # noqa: E402
 from jobsaver.store import Store  # noqa: E402
+from jobsaver.matcher import PriorityMatcher  # noqa: E402
+from jobsaver import web  # noqa: E402
 from main import telegram_deep_link  # noqa: E402
 
 
@@ -283,6 +285,57 @@ class ReviewOrderTests(unittest.TestCase):
     def test_null_first_starts_with_unknowns_by_posted_date(self):
         # Unknown deadlines first, oldest post first, then dated posts by deadline.
         self.assertEqual(self._ids(self.store.review_jobs(null_first=True)), [4, 5, 3, 1, 2])
+
+
+class RuleAuditTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.store = Store(Path(self._tmp.name) / "audit.sqlite3")
+        self.addCleanup(self.store.close)
+        self.store.record_scan_audit(
+            chat_id=-1001, chat_title="Test Jobs", message_id=17,
+            message_date="2026-11-12T09:00:00+00:00",
+            text="Remote Python internship role",
+            link="https://t.me/test/17", decision="EXCLUDE",
+            reason="excluded by !internship; 1 positive rule(s) also matched",
+            matched_rules=["!internship", "python"],
+        )
+
+    def test_audit_can_be_reevaluated_and_promoted_without_sending_to_telegram(self):
+        updated = self.store.reevaluate_scan_audit(
+            PriorityMatcher(["!internship", "python", "remote"])
+        )
+        self.assertEqual(updated, 1)
+        row = self.store.get_scan_audit(1)
+        self.assertEqual(row["decision"], "INCLUDE")
+        self.assertIn("python", row["reason"])
+        saved_id = self.store.promote_scan_audit(1)
+        saved = self.store.get_saved(saved_id)
+        self.assertEqual(saved["mode"], "audit")
+        self.assertEqual(saved["link"], "https://t.me/test/17")
+
+    def test_audit_can_find_and_trash_false_positive_after_rule_change(self):
+        self.store.reevaluate_scan_audit(
+            PriorityMatcher(["!internship", "python", "remote"])
+        )
+        self.store.promote_scan_audit(1)
+        self.store.reevaluate_scan_audit(PriorityMatcher(["!python", "remote"]))
+        self.assertEqual(self.store.get_scan_audit(1)["decision"], "EXCLUDE")
+        self.assertTrue(self.store.trash_scan_audit_post(1))
+        self.assertEqual(self.store.count_trashed(), 1)
+        self.assertEqual(self.store.scan_audit_counts()["EXCLUDE"], 1)
+
+    def test_analysis_page_explains_decisions_and_exposes_rule_editor(self):
+        page = web.render_analysis(
+            token="test", rows=[dict(self.store.get_scan_audit(1))],
+            counts={"INCLUDE": 0, "EXCLUDE": 1, "UNMATCHED": 0},
+            rules=["!internship", "python"],
+        ).decode()
+        self.assertIn("Rule analysis", page)
+        self.assertIn("excluded by !internship", page)
+        self.assertIn("Rules that matched", page)
+        self.assertIn("Audit this date range", page)
 
 
 class ArchiveTests(unittest.TestCase):

@@ -477,6 +477,15 @@ lets you choose a status from the job-note template and an application date.
 Selecting `applied` moves the saved post to Archive so it leaves the active
 review list. Adding a cover letter remains a separate explicit action.
 
+Open **Rule analysis** in the web header to inspect scanned posts by Included,
+Excluded, or Unmatched result. The audit stores the original post text, every
+matched rule, and the reason for the decision. Edit the ordered rules there and
+reevaluate old audit records; newly included posts can be added to review, and
+false positives can be moved to Trash without losing their audit history.
+Future scans are audited automatically. Use the historical date-range audit on
+that page to fetch and analyze posts scanned before this audit feature existed;
+it does not alter scan checkpoints or send anything to Saved Messages.
+
 ---
 
 ## From review to a tailored CV and a job note

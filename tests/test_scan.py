@@ -259,6 +259,10 @@ class ScanTests(unittest.TestCase):
         # the cursor advances past every message, including non-matching ones
         self.assertEqual(saver.store.get_last_message_id(-1001234567890), 6)
         self.assertEqual(saver.store.count_saved(), 2)
+        counts = saver.store.scan_audit_counts()
+        self.assertEqual(counts, {"INCLUDE": 2, "EXCLUDE": 1, "UNMATCHED": 1})
+        ignored = saver.store.scan_audit_jobs(decision="UNMATCHED")
+        self.assertTrue(any(row["text"] == "We need a Java developer" for row in ignored))
 
     def test_local_only_by_default_forwards_nothing(self):
         saver = self.make_saver(runtime=RuntimeConfig())

@@ -10,10 +10,13 @@ Two jobs:
 from __future__ import annotations
 
 import sqlite3
+import json
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Optional
+
+from .deadline import extract_deadline
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS chat_state (
@@ -41,6 +44,22 @@ CREATE TABLE IF NOT EXISTS saved_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_saved_chat ON saved_messages (chat_id);
+
+CREATE TABLE IF NOT EXISTS scan_audit (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    chat_id       INTEGER NOT NULL,
+    chat_title    TEXT,
+    message_id    INTEGER NOT NULL,
+    message_date  TEXT,
+    text          TEXT NOT NULL DEFAULT '',
+    link          TEXT,
+    decision      TEXT NOT NULL,
+    reason        TEXT NOT NULL DEFAULT '',
+    matched_rules TEXT NOT NULL DEFAULT '[]',
+    evaluated_at  TEXT NOT NULL,
+    UNIQUE (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scan_audit_decision_date ON scan_audit (decision, message_date);
 """
 
 
@@ -72,7 +91,11 @@ class Store:
         self.path = Path(path).expanduser()
         if self.path.parent and str(self.path.parent) not in ("", "."):
             self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.path)
+        # CLI scans and the threaded web server can touch the same database.
+        # Give short concurrent writes time to finish instead of failing at
+        # SQLite's very short default lock timeout.
+        self._conn = sqlite3.connect(self.path, timeout=30)
+        self._conn.execute("PRAGMA busy_timeout = 30000")
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA)
         self._migrate()
@@ -365,6 +388,141 @@ class Store:
     def all_saved_records(self) -> list[sqlite3.Row]:
         """Return all locally recorded Telegram posts, including archived/trash rows."""
         return list(self._conn.execute("SELECT chat_id, message_id, link FROM saved_messages"))
+
+    def record_scan_audit(
+        self, *, chat_id: int, chat_title: str, message_id: int,
+        message_date: str | None, text: str, link: str | None,
+        decision: str, reason: str, matched_rules: list[str] | tuple[str, ...],
+    ) -> None:
+        """Upsert the full text and rule explanation for an inspected Telegram post."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO scan_audit
+                    (chat_id, chat_title, message_id, message_date, text, link,
+                     decision, reason, matched_rules, evaluated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id, message_id) DO UPDATE SET
+                    chat_title=excluded.chat_title, message_date=excluded.message_date,
+                    text=excluded.text, link=excluded.link, decision=excluded.decision,
+                    reason=excluded.reason, matched_rules=excluded.matched_rules,
+                    evaluated_at=excluded.evaluated_at
+                """,
+                (chat_id, chat_title, message_id, message_date, text, link, decision,
+                 reason, json.dumps(list(matched_rules), ensure_ascii=False), _now()),
+            )
+
+    def scan_audit_counts(self) -> dict[str, int]:
+        counts = {"INCLUDE": 0, "EXCLUDE": 0, "UNMATCHED": 0}
+        for row in self._conn.execute(
+            "SELECT decision, COUNT(*) AS n FROM scan_audit GROUP BY decision"
+        ):
+            counts[str(row["decision"])] = int(row["n"])
+        return counts
+
+    def scan_audit_jobs(
+        self, *, decision: str = "", query: str = "", limit: int = 25, offset: int = 0,
+    ) -> list[sqlite3.Row]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if decision in {"INCLUDE", "EXCLUDE", "UNMATCHED"}:
+            clauses.append("decision = ?")
+            params.append(decision)
+        if query.strip():
+            clauses.append("(chat_title LIKE ? OR text LIKE ? OR reason LIKE ? OR matched_rules LIKE ?)")
+            needle = f"%{query.strip()}%"
+            params.extend([needle] * 4)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        params.extend([max(1, min(int(limit), 1000)), max(0, int(offset))])
+        return list(self._conn.execute(
+            "SELECT * FROM scan_audit" + where + " ORDER BY message_date DESC, id DESC LIMIT ? OFFSET ?",
+            params,
+        ))
+
+    def count_scan_audit(self, *, decision: str = "", query: str = "") -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if decision in {"INCLUDE", "EXCLUDE", "UNMATCHED"}:
+            clauses.append("decision = ?")
+            params.append(decision)
+        if query.strip():
+            clauses.append("(chat_title LIKE ? OR text LIKE ? OR reason LIKE ? OR matched_rules LIKE ?)")
+            needle = f"%{query.strip()}%"
+            params.extend([needle] * 4)
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        row = self._conn.execute("SELECT COUNT(*) AS n FROM scan_audit" + where, params).fetchone()
+        return int(row["n"]) if row else 0
+
+    def get_scan_audit(self, audit_id: int) -> Optional[sqlite3.Row]:
+        return self._conn.execute("SELECT * FROM scan_audit WHERE id = ?", (audit_id,)).fetchone()
+
+    def reevaluate_scan_audit(self, matcher: Any) -> int:
+        """Reclassify all retained texts with the supplied current matcher."""
+        updated = 0
+        offset = 0
+        while True:
+            batch = self._conn.execute(
+                "SELECT id, text FROM scan_audit ORDER BY id LIMIT 500 OFFSET ?", (offset,)
+            ).fetchall()
+            if not batch:
+                break
+            with self._cursor() as write:
+                for row in batch:
+                    result = matcher.match(row["text"])
+                    rules = list(result.rule_hits)
+                    if result.decision.value == "INCLUDE":
+                        reason = "included by " + ", ".join(result.keywords)
+                        if result.excluded_by:
+                            reason += (
+                                f"; overrode {result.excluded_by} with "
+                                f"{len(result.keywords)} positive rule matches"
+                            )
+                    elif result.decision.value == "EXCLUDE":
+                        include_count = sum(1 for rule in rules if not rule.startswith(matcher.exclude_symbol))
+                        reason = f"excluded by {result.excluded_by}; {include_count} positive rule(s) also matched"
+                    elif result.excluded_by and result.excluded_by.startswith("missing:"):
+                        reason = "unmatched: " + result.excluded_by
+                    else:
+                        reason = "unmatched: no inclusion rule matched"
+                    write.execute(
+                        "UPDATE scan_audit SET decision=?, reason=?, matched_rules=?, evaluated_at=? WHERE id=?",
+                        (result.decision.value, reason,
+                         json.dumps(rules, ensure_ascii=False), _now(), row["id"]),
+                    )
+                    updated += 1
+            offset += len(batch)
+        return updated
+
+    def promote_scan_audit(self, audit_id: int, exclude_symbol: str = "!") -> Optional[int]:
+        """Add an included audit post to the review queue, without sending to Telegram."""
+        row = self.get_scan_audit(audit_id)
+        if row is None or row["decision"] != "INCLUDE":
+            return None
+        existing = self.find_saved(int(row["chat_id"]), int(row["message_id"]))
+        if existing:
+            self.restore_deleted(int(row["chat_id"]), int(row["message_id"]))
+            self.archive_saved(int(row["chat_id"]), int(row["message_id"]), archived=False)
+            return int(existing["id"])
+        matched = [
+            rule for rule in json.loads(row["matched_rules"] or "[]")
+            if not (exclude_symbol and str(rule).startswith(exclude_symbol))
+        ]
+        deadline = extract_deadline(row["text"])
+        self.record_saved(
+            chat_id=int(row["chat_id"]), chat_title=str(row["chat_title"] or ""),
+            message_id=int(row["message_id"]), message_date=row["message_date"],
+            matched=matched, mode="audit", link=row["link"],
+            deadline=deadline.isoformat() if deadline else None,
+        )
+        added = self.find_saved(int(row["chat_id"]), int(row["message_id"]))
+        return int(added["id"]) if added else None
+
+    def trash_scan_audit_post(self, audit_id: int) -> bool:
+        """Move a saved false positive to Trash while keeping its audit record."""
+        row = self.get_scan_audit(audit_id)
+        if row is None:
+            return False
+        return self.delete_saved(int(row["chat_id"]), int(row["message_id"]))
 
     def get_saved(self, row_id: int) -> Optional[sqlite3.Row]:
         """One reviewable post by database id, including active and archived rows."""

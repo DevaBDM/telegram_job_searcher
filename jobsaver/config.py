@@ -124,6 +124,7 @@ class AppConfig:
     database: str = "jobsaver.sqlite3"
     log_file: str = "logs/jobsaver.log"
     scan: ScanConfig = field(default_factory=ScanConfig)
+    config_path: str = "config.yaml"
 
 
 # --------------------------------------------------------------------------- #
@@ -438,4 +439,5 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         database=database,
         log_file=log_file,
         scan=scan,
+        config_path=str(config_path.resolve()),
     )

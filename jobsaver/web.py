@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import html
 import asyncio
+from dataclasses import replace
 import ipaddress
 import json
 import logging
@@ -43,7 +44,7 @@ import socket
 import threading
 import time
 import webbrowser
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time as dt_time, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -51,7 +52,9 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 
 from . import pipeline
 from .config import AppConfig
+from .configfile import ConfigFileError, write_list
 from .links import telegram_deep_link
+from .matcher import KeywordMatcher
 from . import runner as runner_module
 from .runner import JobSaver
 from .store import Store, from_db
@@ -186,8 +189,15 @@ SCRIPT = r"""
     }
     e.preventDefault();
     var y = window.scrollY;
-    var data = new FormData(form);
+    // ReviewHandler._body parses application/x-www-form-urlencoded. Sending
+    // FormData here makes fetch use multipart/form-data, which the handler
+    // cannot decode (so token/rules arrive empty and the action appears inert).
+    var data = new URLSearchParams(new FormData(form));
     if (e.submitter && e.submitter.name) data.append(e.submitter.name, e.submitter.value);
+    if (e.submitter) {
+      e.submitter.disabled = true;
+      e.submitter.textContent = "Working…";
+    }
     var replacePage = function (markup, url, restoreY, push) {
       var parsed = new DOMParser().parseFromString(markup, "text/html");
       if (!parsed.body || !parsed.querySelector("main")) return false;
@@ -405,6 +415,7 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
 <body data-open="{'1' if auto_open else '0'}">
 <header>
   <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
+  <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
   <span class="counts">{counts}</span>
   <span class="keys">null-first · same keys as <code>--review</code></span>
   <form method="post" action="/fetch" style="margin-left:auto">
@@ -884,6 +895,94 @@ def render_review(
     )
 
 
+def render_analysis(
+    *, token: str, rows: list[Mapping[str, Any]], counts: Mapping[str, int],
+    rules: list[str], decision: str = "", query: str = "", message: str = "",
+    from_date: str = "", to_date: str = "", total: int = 0,
+    page: int = 1, page_size: int = 100,
+) -> bytes:
+    nav = []
+    for key, label in (("", "All"), ("INCLUDE", "Included"), ("EXCLUDE", "Excluded"), ("UNMATCHED", "Unmatched")):
+        qs = urlencode({"t": token, "decision": key, "q": query})
+        nav.append(f'<a class="btn" href="/analysis?{_e(qs)}">{label} ({sum(counts.values()) if not key else counts.get(key, 0)})</a>')
+
+    cards: list[str] = []
+    for row in rows:
+        result = str(row.get("decision") or "UNMATCHED")
+        matched = json.loads(str(row.get("matched_rules") or "[]"))
+        saved_id = row.get("_saved_row_id")
+        saved_deleted = bool(row.get("_saved_deleted"))
+        link = str(row.get("link") or "")
+        local_action = ""
+        if result == "INCLUDE" and (not saved_id or saved_deleted or row.get("_saved_archived")):
+            local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+              {_token_input(token)}<input type="hidden" name="action" value="promote">
+              <button class="primary" type="submit">Add / restore to active review</button></form>'''
+        elif saved_id and not saved_deleted:
+            local_action = f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+            if result != "INCLUDE":
+                local_action += f'''<form method="post" action="/analysis/item/{int(row['id'])}/action" onsubmit="return confirm('Move this saved job to Trash?')">
+                  {_token_input(token)}<input type="hidden" name="action" value="trash">
+                  <button class="danger" type="submit">Trash false positive</button></form>'''
+        elif saved_deleted:
+            local_action = '<span class="muted">Already in Trash</span>'
+        text = str(row.get("text") or "")
+        cards.append(f'''
+<article class="card audit-card">
+  <div class="row"><strong class="channel">{_e(row.get('chat_title') or 'Unknown channel')}</strong>
+    <span class="chip {'ok' if result == 'INCLUDE' else 'warn' if result == 'EXCLUDE' else ''}">{_e(result)}</span>
+    <span class="sub">#{_e(row.get('message_id'))} · {_e(row.get('message_date') or '')}</span></div>
+  <p><strong>Why:</strong> {_e(row.get('reason') or '')}</p>
+  <p><strong>Rules that matched:</strong> {_e(', '.join(matched) if matched else 'none')}</p>
+  <details><summary>Full post text ({len(text)} characters)</summary><pre class="show">{_e(text)}</pre></details>
+  <div class="row" style="margin-top:10px">{f'<a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">Open Telegram post</a>' if link else ''}{local_action}</div>
+</article>''')
+    content = "".join(cards) if cards else '<div class="empty">No scanned posts match this view yet. Run a historical audit below or scan jobs normally; future scans are recorded automatically.</div>'
+    notice = f'<div class="card">{_e(message)}</div>' if message else ""
+    pages = max(1, (total + page_size - 1) // page_size)
+    pager = ""
+    if total:
+        prev_link = urlencode({"t": token, "decision": decision, "q": query, "page": max(1, page - 1)})
+        next_link = urlencode({"t": token, "decision": decision, "q": query, "page": min(pages, page + 1)})
+        pager = f'<div class="row" style="margin:10px 0"><span class="muted">Showing {(page-1)*page_size+1}–{min(page*page_size,total)} of {total}</span> <a class="btn" href="/analysis?{_e(prev_link)}">Previous</a> <span>Page {page} of {pages}</span> <a class="btn" href="/analysis?{_e(next_link)}">Next</a></div>'
+    body = f'''
+{notice}
+<section class="card">
+  <h2>Rule analysis</h2>
+  <p>Posts examined: {sum(counts.values())} · Included: {counts.get('INCLUDE', 0)} · Excluded: {counts.get('EXCLUDE', 0)} · Unmatched: {counts.get('UNMATCHED', 0)}</p>
+  <p class="hint">Each result keeps the original post text and every matching rule. Change rules, then reevaluate to see what the same posts would do now.</p>
+  <form method="post" action="/analysis/rules/action">
+    {_token_input(token)}
+    <label for="analysis-rules"><strong>Ordered rules</strong> (one per line; prefix exclusions with !)</label>
+    <textarea id="analysis-rules" name="rules" spellcheck="false">{_e(chr(10).join(rules))}</textarea>
+    <div class="row"><button class="primary" type="submit">Save rules and reevaluate</button></div>
+  </form>
+  <form method="post" action="/analysis/recheck/action" style="margin-top:8px">
+    {_token_input(token)}<button type="submit">Reevaluate all audited posts with current rules</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Audit older Telegram posts</h2>
+  <p>Fetch the original posts from your configured channels and record their decision without changing the review list or scan checkpoints. Results are saved locally and can be rerun safely.</p>
+  <form method="post" action="/analysis/rescan/action" class="search">
+    {_token_input(token)}
+    <label>From <input type="date" name="from" value="{_e(from_date)}" required></label>
+    <label>To <input type="date" name="to" value="{_e(to_date)}" required></label>
+    <button class="primary" type="submit">Audit this date range</button>
+  </form>
+</section>
+<form class="search" method="get" action="/analysis">
+  {_token_input(token)}<input type="search" name="q" value="{_e(query)}" placeholder="Search post text, rules, or channel">
+  <button type="submit">Search audit</button>
+</form>
+<div class="row" style="margin-bottom:12px">{''.join(nav)}</div>
+{pager}
+{content}
+{pager}
+'''
+    return _layout("JobSaver rule analysis", body, token=token, counts="Scan decisions")
+
+
 def render_run(run: Mapping[str, Any], *, token: str, row_id: Any, view: str = "active") -> bytes:
     status = run["status"]
     lines = "\n".join(run["lines"][-400:])
@@ -1109,6 +1208,35 @@ def _run_fetch(config: AppConfig, run: _Run) -> None:
             root.removeHandler(handler)
 
 
+def _run_audit_range(config: AppConfig, run: _Run, start: datetime, end: datetime) -> None:
+    """Read a historical window from Telegram and record local rule decisions."""
+    with FETCH_LOCK:
+        handler = _RunLogHandler(run)
+        root = logging.getLogger()
+        original_print = runner_module.safe_print
+        root.addHandler(handler)
+        runner_module.safe_print = _capture_into(run, original_print)
+        saver = JobSaver(config)
+        try:
+            run.add(f"Auditing Telegram posts from {start.date()} through {end.date()}…")
+            total = asyncio.run(saver.audit_history(start, end))
+            run.ok = True
+            run.status = "done"
+            run.summary = f"Audited {total} posts. Review the Include, Exclude, and Unmatched lists in Rule analysis."
+        except Exception as exc:  # noqa: BLE001 - report failure in the browser run page
+            run.error = str(exc)
+            run.status = "failed"
+            run.summary = f"Historical audit failed: {exc}"
+            run.add(f"ERROR: {exc}")
+        finally:
+            try:
+                saver.store.close()
+            except Exception:  # noqa: BLE001
+                pass
+            runner_module.safe_print = original_print
+            root.removeHandler(handler)
+
+
 async def _fetch_telegram_text(config: AppConfig, row: Mapping[str, Any]) -> str:
     """Fetch only message text; Telethon does not download attached media here."""
     saver = JobSaver(config)
@@ -1271,6 +1399,7 @@ class ReviewServer(ThreadingHTTPServer):
         self.runs: dict[str, _Run] = {}
         self.last_postings: dict[int, str] = {}
         self.runs_lock = threading.Lock()
+        self.analysis_lock = threading.Lock()
         self.fetch_run_id: str | None = None
         self.telegram_texts: dict[int, str] = {}
         self.telegram_text_status: dict[int, str] = {}
@@ -1284,6 +1413,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003
         return
+
+    def handle(self) -> None:
+        # Browsers may close a connection after navigating away or refreshing.
+        # Treat that as a normal disconnect instead of dumping a traceback.
+        try:
+            super().handle()
+        except ConnectionError:
+            self.close_connection = True
 
     def _send(self, status: int, body: bytes, content_type: str = "text/html; charset=utf-8") -> None:
         self.send_response(status)
@@ -1369,6 +1506,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             if method == "GET" and path == "/":
                 self._review(params, token)
+            elif method == "GET" and path == "/analysis":
+                self._analysis(params, token)
+            elif method == "POST" and path == "/analysis/rules/action":
+                self._save_analysis_rules(form, token)
+            elif method == "POST" and path == "/analysis/recheck/action":
+                self._reevaluate_analysis(token)
+            elif method == "POST" and path == "/analysis/rescan/action":
+                self._rescan_analysis(form, token)
+            elif method == "POST" and path.startswith("/analysis/item/") and path.endswith("/action"):
+                self._analysis_item_action(path, form, token)
             elif method == "GET" and path.startswith("/job/") and path.endswith("/text"):
                 self._post_text_status(path, token)
             elif method == "GET" and path.startswith("/job/"):
@@ -1385,7 +1532,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._show_run(path, token)
             else:
                 self._error_page(404, "No such page.", token)
-        except BrokenPipeError:
+        except ConnectionError:
             return
         except Exception as exc:  # noqa: BLE001 - never take the server down
             self._error_page(500, f"Something went wrong: {exc}", token)
@@ -1516,6 +1663,112 @@ class ReviewHandler(BaseHTTPRequestHandler):
             message=params.get("msg", ""),
             paused=params.get("done") == "1",
         )
+
+    def _analysis(self, params: Mapping[str, str], token: str, message: str = "") -> None:
+        decision = params.get("decision", "")
+        if decision not in {"", "INCLUDE", "EXCLUDE", "UNMATCHED"}:
+            decision = ""
+        query = params.get("q", "")
+        try:
+            page = max(1, int(params.get("page", "1")))
+        except ValueError:
+            page = 1
+        page_size = 25
+        with self._store() as store:
+            counts = store.scan_audit_counts()
+            total = store.count_scan_audit(decision=decision, query=query)
+            page = min(page, max(1, (total + page_size - 1) // page_size))
+            raw_rows = store.scan_audit_jobs(
+                decision=decision, query=query, limit=page_size, offset=(page - 1) * page_size
+            )
+            rows: list[dict[str, Any]] = []
+            for raw in raw_rows:
+                item = dict(raw)
+                saved = store.find_saved(int(item["chat_id"]), int(item["message_id"]))
+                item["_saved_row_id"] = int(saved["id"]) if saved else None
+                item["_saved_deleted"] = bool(saved["deleted_at"]) if saved else False
+                item["_saved_archived"] = bool(saved["archived_at"]) if saved else False
+                rows.append(item)
+        today = datetime.now(self.server.config.scan.tz).date()
+        self._send(200, render_analysis(
+            token=token, rows=rows, counts=counts, rules=list(self.server.config.filters.rules),
+            decision=decision, query=query, message=message or params.get("msg", ""),
+            from_date=(today - timedelta(days=120)).isoformat(), to_date=today.isoformat(),
+            total=total, page=page, page_size=page_size,
+        ))
+
+    def _save_analysis_rules(self, form: Mapping[str, str], token: str) -> None:
+        rules = [line.strip() for line in form.get("rules", "").splitlines() if line.strip()]
+        if not rules:
+            self._error_page(400, "Add at least one matching rule.", token)
+            return
+        updated_filters = replace(self.server.config.filters, rules=rules)
+        try:
+            new_matcher = KeywordMatcher(updated_filters)
+        except ValueError as exc:
+            self._error_page(400, f"Rules were not saved: {exc}", token)
+            return
+        with self.server.analysis_lock:
+            try:
+                write_list(self.server.config.config_path, "rules", rules, "filters")
+            except ConfigFileError as exc:
+                self._error_page(400, f"Rules were not saved: {exc}", token)
+                return
+            self.server.config.filters.rules = rules
+            with self._store() as store:
+                updated = store.reevaluate_scan_audit(new_matcher)
+        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Saved {len(rules)} rules and reevaluated {updated} posts.'})}")
+
+    def _reevaluate_analysis(self, token: str) -> None:
+        with self.server.analysis_lock:
+            matcher = KeywordMatcher(self.server.config.filters)
+            with self._store() as store:
+                updated = store.reevaluate_scan_audit(matcher)
+        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Reevaluated {updated} posts with the current rules.'})}")
+
+    def _analysis_item_action(self, path: str, form: Mapping[str, str], token: str) -> None:
+        try:
+            audit_id = int(path[len("/analysis/item/") : -len("/action")])
+        except ValueError:
+            self._error_page(400, "Invalid analysis post id.", token)
+            return
+        action = form.get("action")
+        with self._store() as store:
+            if action == "promote":
+                saved_id = store.promote_scan_audit(
+                    audit_id, self.server.config.filters.exclude_symbol
+                )
+                msg = "Post added to the active review list." if saved_id else "Only currently included posts can be added."
+            elif action == "trash":
+                changed = store.trash_scan_audit_post(audit_id)
+                msg = "False positive moved to Trash; audit history was kept." if changed else "No active local job was changed."
+            else:
+                self._error_page(400, "Unknown analysis action.", token)
+                return
+        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': msg})}")
+
+    def _rescan_analysis(self, form: Mapping[str, str], token: str) -> None:
+        try:
+            from_day = date.fromisoformat(form.get("from", ""))
+            to_day = date.fromisoformat(form.get("to", ""))
+        except ValueError:
+            self._error_page(400, "Choose valid start and end dates.", token)
+            return
+        if to_day < from_day:
+            self._error_page(400, "The end date must be on or after the start date.", token)
+            return
+        zone = self.server.config.scan.tz
+        start = datetime.combine(from_day, dt_time.min, tzinfo=zone)
+        end = datetime.combine(to_day, dt_time.max, tzinfo=zone)
+        run = _Run("historical rule audit", None)
+        run.view = "active"
+        with self.server.runs_lock:
+            self.server.runs[run.id] = run
+        threading.Thread(
+            target=_run_audit_range, args=(self.server.config, run, start, end),
+            daemon=True, name="jobsaver-rule-audit",
+        ).start()
+        self._redirect(f"/run/{run.id}?t={quote(token)}")
 
     def _row(self, row_id: str) -> Optional[Any]:
         try:

@@ -232,6 +232,90 @@ class JobSaver:
         finally:
             await self.client.disconnect()
 
+    @staticmethod
+    def _audit_reason(result: MatchResult, exclude_symbol: str) -> str:
+        if result.decision.value == "INCLUDE":
+            reason = "included by " + ", ".join(result.keywords)
+            if result.excluded_by:
+                reason += (
+                    f"; overrode {result.excluded_by} with "
+                    f"{len(result.keywords)} positive rule matches"
+                )
+            return reason
+        if result.decision.value == "EXCLUDE":
+            positives = [rule for rule in result.rule_hits if not rule.startswith(exclude_symbol)]
+            return f"excluded by {result.excluded_by}; {len(positives)} positive rule(s) also matched"
+        if result.excluded_by and result.excluded_by.startswith("missing:"):
+            return "unmatched: " + result.excluded_by
+        return "unmatched: no inclusion rule matched"
+
+    @staticmethod
+    def message_text(message: Any) -> str:
+        """Original post text with hidden Telegram text-entity URLs included."""
+        body = str(getattr(message, "message", None) or getattr(message, "text", None) or "")
+        entity_urls = [
+            str(url) for entity in (getattr(message, "entities", None) or [])
+            if (url := getattr(entity, "url", None))
+        ]
+        missing = [url for url in entity_urls if url not in body]
+        return body + ("\n" + "\n".join(missing) if missing else "")
+
+    def audit_message(self, entity: Any, chat_id: int, title: str, message: Any) -> None:
+        text = self.message_text(message)
+        result = self.matcher.match(text)
+        self.store.record_scan_audit(
+            chat_id=chat_id,
+            chat_title=title,
+            message_id=int(message.id),
+            message_date=message.date.isoformat() if message.date else None,
+            text=text,
+            link=self.build_link(entity, message.id),
+            decision=result.decision.value,
+            reason=self._audit_reason(result, self.cfg.filters.exclude_symbol),
+            matched_rules=result.rule_hits,
+        )
+
+    async def audit_history(self, start: datetime, end: datetime) -> int:
+        """Audit a historical time range without changing checkpoints or review rows."""
+        if end < start:
+            raise ConfigError("Audit end date must be the same as or later than its start date.")
+        await self.client.connect()
+        try:
+            await self.ensure_authorized()
+            entities = await self.resolve_sources()
+            total = 0
+            for entity in entities:
+                chat_id = utils.get_peer_id(entity)
+                title = getattr(entity, "title", None) or getattr(entity, "username", None) or str(chat_id)
+                minimum = await self._anchor_id(entity, start)
+                count = 0
+                while True:
+                    batch = [message async for message in self.client.iter_messages(
+                        entity, reverse=True, min_id=minimum,
+                        limit=self.cfg.scan.max_history_messages,
+                    )]
+                    if not batch:
+                        break
+                    stop_at_end = False
+                    for message in batch:
+                        if message.date is None:
+                            continue
+                        if message.date > end:
+                            stop_at_end = True
+                            break
+                        if message.date < start or getattr(message, "action", None) is not None:
+                            continue
+                        self.audit_message(entity, chat_id, title, message)
+                        count += 1
+                    if stop_at_end or len(batch) < self.cfg.scan.max_history_messages:
+                        break
+                    minimum = max(int(message.id) for message in batch)
+                total += count
+                safe_print(f"  {title}: audited {count} post(s)")
+            return total
+        finally:
+            await self.client.disconnect()
+
     # ------------------------------------------------------------------ #
     # Source resolution
     # ------------------------------------------------------------------ #
@@ -587,7 +671,20 @@ class JobSaver:
             if fetched.mode == "incremental" and self._too_old(message.date):
                 continue
 
-            result = self.matcher.match(message.text)
+            message_text = self.message_text(message)
+            result = self.matcher.match(message_text)
+            if not self.cfg.runtime.dry_run:
+                self.store.record_scan_audit(
+                    chat_id=chat_id,
+                    chat_title=title,
+                    message_id=int(message.id),
+                    message_date=message.date.isoformat() if message.date else None,
+                    text=message_text,
+                    link=self.build_link(entity, message.id),
+                    decision=result.decision.value,
+                    reason=self._audit_reason(result, self.cfg.filters.exclude_symbol),
+                    matched_rules=result.rule_hits,
+                )
             if not result.matched:
                 if result.excluded_by:
                     log.debug("[%s] #%s excluded by %r", title, message.id, result.excluded_by)

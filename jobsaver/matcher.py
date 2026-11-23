@@ -62,6 +62,7 @@ class MatchResult:
     matched_keyword: Optional[str] = None
     excluded_by: Optional[str] = None
     matched_keywords: Tuple[str, ...] = ()
+    rule_hits: Tuple[str, ...] = ()
 
     @property
     def matched(self) -> bool:
@@ -285,19 +286,25 @@ class PriorityMatcher:
                         matched_keyword=include_hits[0].raw,
                         excluded_by=rule.raw,
                         matched_keywords=tuple(candidate.raw for candidate in include_hits),
+                        rule_hits=tuple(candidate.raw for candidate in self._rules if candidate.index in hits),
                     )
-                return self._result(rule)
-            return self._result(rule)
+                return self._result(
+                    rule, tuple(candidate.raw for candidate in self._rules if candidate.index in hits)
+                )
+            return self._result(
+                rule, tuple(candidate.raw for candidate in self._rules if candidate.index in hits)
+            )
 
         return MatchResult(Decision.UNMATCHED)
 
     @staticmethod
-    def _result(rule: _Rule) -> MatchResult:
+    def _result(rule: _Rule, rule_hits: Tuple[str, ...] = ()) -> MatchResult:
         return MatchResult(
             decision=rule.decision,
             matched_rule_index=rule.index,
             matched_keyword=rule.raw,
             excluded_by=rule.raw if rule.decision == Decision.EXCLUDE else None,
+            rule_hits=rule_hits or (rule.raw,),
         )
 
     # Alias match for compatibility
