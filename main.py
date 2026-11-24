@@ -19,6 +19,7 @@ Usage
     python main.py --rules                     # show the ordered matching rules
     python main.py --rules add "backend developer"
     python main.py --rules add "w:IT" "!internship"
+    python main.py --reevaluate-rules           # reapply config.yaml rules to stored audit posts
 
     # scan a specific date range (overrides the stored checkpoint)
     python main.py --from "2026-11-01" --to "2026-11-16 23:59" --once
@@ -34,7 +35,7 @@ Usage
     python main.py --review --null-first
     python main.py --archive                   # walk the archived posts
 
-    # inside --review:  o/Enter=open  n=skip+open  >=next  x=delete+open
+    # inside --review:  o/Enter=open  n=skip+open  +=next  x=delete+open
     #                   d=delete  z=archive+open  q=quit
     #                   a=apply  j=note only  l=letter only  s=show text
     #                   p=paste a post
@@ -804,7 +805,7 @@ async def cmd_review(
             while True:
                 try:
                     raw = input(
-                        "o/Enter=open  n=skip+open  >=next  x=trash+open  d=trash  q=quit\n"
+                        "o/Enter=open  n=skip+open  +=next  x=trash+open  d=trash  q=quit\n"
                         "z=archive+open  a=apply  j=note only  l=letter only  s=show text\n"
                         "p=paste a post   a/l/j ask for the FULL posting: open the link,\n"
                         "paste it, then a line with  EOF\n"
@@ -821,7 +822,7 @@ async def cmd_review(
                     # Skip the post untouched, but carry on in Telegram.
                     open_next = True
                     break
-                if choice == ">":
+                if choice == "+":
                     break
                 if choice in ("x", "do", "d+o"):
                     saver.store.delete_saved(row["chat_id"], row["message_id"])
@@ -865,7 +866,7 @@ async def cmd_review(
                     # Telegram pastes usually arrive as free text, not as "p" first.
                     paste_row(raw)
                     continue
-                safe_print("  ? enter o/Enter, a, n, >, x, d, z, q, j, l, s or p")
+                safe_print("  ? enter o/Enter, a, n, +, x, d, z, q, j, l, s or p")
     finally:
         await saver.disconnect()
         saver.store.close()
@@ -916,6 +917,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--chats", action="store_true", help="list your channels/groups with ids and exit")
     parser.add_argument("--stats", action="store_true", help="show local stats and exit")
     parser.add_argument(
+        "--reevaluate-rules", action="store_true",
+        help="reapply filters.rules from the config to stored audit posts and update review records",
+    )
+    parser.add_argument(
         "--cleanup-saved-messages", action="store_true",
         help="find Telegram Saved Messages already present in the local database (preview only)",
     )
@@ -925,6 +930,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--checkpoint", action="store_true", help="show per-chat scan progress and exit")
     parser.add_argument("--once", action="store_true", help="single scan pass, then exit")
+    parser.add_argument(
+        "--use-ai-filter", action="store_true",
+        help="opt in to agent_filter_jobs for this run (keyword rules are the default)",
+    )
     parser.add_argument("--dry-run", action="store_true", help="print matches without saving them")
     parser.add_argument("--no-save", dest="save_to_telegram", action="store_false", default=None, help="record matches locally without sending them to Saved Messages (default)")
     parser.add_argument("--save", dest="save_to_telegram", action="store_true", help="also send every match to Saved Messages")
@@ -1188,7 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
         except (ConfigError, ConfigFileError) as exc:
             print(f"Configuration error:\n{exc}", file=sys.stderr)
             return 2
-        if not any((args.once, args.dry_run, args.stats, args.checkpoint, args.chats, args.review,
+        if not any((args.once, args.dry_run, args.stats, args.reevaluate_rules, args.checkpoint, args.chats, args.review,
                     args.cleanup_saved_messages,
                     args.web, args.tailor is not None, args.note is not None, args.pipeline_check,
                     args.prepare_agents)):
@@ -1197,6 +1206,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
         apply_cli_overrides(config, args)
+        # Model classification is an explicit opt-in for each process run,
+        # regardless of the legacy ai_filter.enabled value in config.yaml.
+        config.ai_filter.enabled = bool(args.use_ai_filter)
     except ConfigError as exc:
         print(f"Configuration error:\n{exc}", file=sys.stderr)
         return 2
@@ -1215,7 +1227,21 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
     try:
-        if args.prepare_agents:
+        if args.reevaluate_rules:
+            from jobsaver.matcher import KeywordMatcher
+
+            with Store(config.database) as store:
+                updated = store.reevaluate_scan_audit(KeywordMatcher(config.filters))
+                counts = store.scan_audit_counts()
+            safe_print(f"Reapplied rules to {updated} stored audit post(s).")
+            safe_print(
+                f"Included: {counts.get('INCLUDE', 0)} · "
+                f"Excluded: {counts.get('EXCLUDE', 0)} · "
+                f"Unmatched: {counts.get('UNMATCHED', 0)}"
+            )
+            safe_print("Rules-only reevaluation completed; the AI classifier was not called.")
+            return 0
+        elif args.prepare_agents:
             prep_result = pipeline.prepare_agents(config)
             if prep_result:
                 return prep_result

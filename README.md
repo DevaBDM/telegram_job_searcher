@@ -76,20 +76,26 @@ the terminal (see [Managing sources & rules](#managing-sources--rules-from-the-t
 
 ```yaml
 filters:
-  rules:                    # ordered: index 0 wins
-    - "lead architect"      # high-priority include
-    - "!unpaid"             # exclude
+  rules:                    # @tier markers group rules; ! marks exclusions
+    - "@tier:1"             # one direct positive includes
+    - "lead architect"
+    - "@tier:1"             # one Tier 1 exclusion excludes if no Tier 1 positive hit
+    - "!unpaid"
     - "!internship"
-    - "python"              # ordinary include
+    - "@tier:2"             # later tiers need enough same-polarity matches
+    - "python"
     - "django"
+    - "backend developer"
+    - "!senior-only"
+    - "@tier:3"
+    - "office assistant"
+    - "@tier:4"
     - "w:IT"                # whole word only (never fuzzy)
+  tier_min_matches: 2       # distinct hits required in each Tier 2–4 group
   must_include: []          # ALL must match (AND)
 ```
 
-**Position is priority.** The first matching rule decides the outcome, so a
-high-priority inclusion protects a post from a lower exclusion, and a
-high-priority exclusion beats a lower inclusion.
-
+Tier markers divide the rules into four behavior groups. A Tier 1 positive includes on one match; if no Tier 1 positive matches, one Tier 1 exclusion excludes. In Tiers 2–4, an inclusion or exclusion needs at least `filters.tier_min_matches` distinct matches of that polarity within the same tier. If both positive and negative matches reach the threshold in one later tier, the exclusion wins. If no tier reaches its threshold, the post stays unmatched.
 | form | meaning | example |
 |---|---|---|
 | `python` | substring, case-insensitive by default | matches "Python dev" |
@@ -105,12 +111,16 @@ high-priority exclusion beats a lower inclusion.
 word. Both `w:` and `re:` rules are exact on purpose — fuzzy matching is skipped
 for them.
 
+Whole-word matching also works for exclusions. For example,
+`!w:Needed: female` matches that exact phrase and will not fuzzily match
+`Needed: male`.
+
 Set `case_sensitive: true` if you want exact case.
 
 ### Fuzzy matching (misspelling tolerance)
 
 Set `filters.fuzzy: true` so plain substring rules also match via approximate
-string matching (rapidfuzz `partial_ratio`). This catches typos like "pythn",
+word/phrase matching (RapidFuzz). This catches typos like "pythn",
 "djang0", "backend devloper", etc.
 
 ```yaml
@@ -127,10 +137,9 @@ filters:
 Only plain substring rules get fuzzy matching — `w:`, `re:` and `must_include`
 stay exact.
 
-When an exclusion matches, JobSaver also counts the distinct positive rules
-that matched. By default, two positive matches allow the post through despite
-the exclusion; one positive match leaves the exclusion in effect. Set
-`filters.include_override_min_matches` to change that threshold.
+JobSaver counts positive and negative matches separately within each tier.
+By default, two same-polarity matches are required in each of Tiers 2–4. Set
+`filters.tier_min_matches` to change the threshold.
 
 
 ## 6. Test, then run
@@ -173,7 +182,7 @@ python main.py --rules              # show the ordered rules
 | `--sources add REF…` | append channels (`@name`, `-100…`, `t.me/…`); duplicates are skipped |
 | `--sources set REF…` | replace the whole watched list |
 | `--sources remove REF…` | drop exact entries |
-| `--rules add RULE…` | append rules at the **end** (lowest priority) |
+| `--rules add RULE…` | append rules at the **end** (currently Tier 4) |
 | `--rules set RULE…` | replace the whole rule list in the given order |
 | `--rules remove RULE…` | drop exact rules |
 
@@ -416,7 +425,7 @@ Science`, …); `id=` is the row id to use with `--tailor` / `--note`.
 |---|---|
 | `Enter` / `o` | open the current post in Telegram Desktop |
 | `n` | skip this post but open the next one in Telegram Desktop |
-| `>` | next post (nothing opened, nothing deleted) |
+| `+` | next post (nothing opened, nothing deleted) |
 | `z` | archive this post and open the next one |
 | `x` | move the current post to Trash and open the next one |
 | `d` | move the current post to Trash |
@@ -470,8 +479,11 @@ allow the selected port (8765 by default) through this computer's firewall for
 your private network. `--web-host HOST` can bind to a specific interface.
 
 The review card shows the original Telegram post text, including emojis and
-links, without loading its images or videos. Use **Previous** and **Next** to
-move through the current filtered list. Trash, next and deadline actions update
+links, without loading its images or videos. Use **Previous (-)** and **Next (+)**
+or press those keys to move through the current filtered list. Trashing a job
+skips the confirmation and offers an **Undo trash** button on the next page.
+Rule analysis also offers an undo action after moving a saved false positive to
+Trash. Trash, next and deadline actions update
 the review card in place, keeping the current scroll position. The note form
 lets you choose a status from the job-note template and an application date.
 Selecting `applied` moves the saved post to Archive so it leaves the active
@@ -482,23 +494,33 @@ Excluded, or Unmatched result. The audit stores the original post text, every
 matched rule, and the reason for the decision. Edit the ordered rules there and
 reevaluate old audit records; newly included posts can be added to review, and
 false positives can be moved to Trash without losing their audit history.
+After editing `filters.rules` in a text editor, run
+`python main.py --reevaluate-rules` to reapply the current rules to stored audit
+posts and refresh their matched-rule details in local review records. This does
+not fetch Telegram history or call the AI classifier; it exits after the rules
+have been reapplied.
 Future scans are audited automatically. Use the historical date-range audit on
 that page to fetch and analyze posts scanned before this audit feature existed;
 it does not alter scan checkpoints or send anything to Saved Messages.
 
 ### Profile-aware AI filter
 
-JobSaver can use the sibling `15 - Career & Portfolio/agent_filter_jobs` as its
-primary classifier for every post. It uses the base CV and raw-record profile,
-with the current `filters.rules` from `config.yaml` as preference context; there is
-no copied rule list to keep synchronized. If AI filtering is disabled or its
-model is unavailable, the ordered keyword rules become the fallback. Run a
-local `llama-server` at the configured endpoint (default
-`http://127.0.0.1:1235/v1`) and set:
+Scans use `filters.rules` by default. To opt in to profile-aware model
+classification for a particular scan or web server, add `--use-ai-filter`:
+
+```powershell
+python main.py --once --use-ai-filter
+python main.py --web --use-ai-filter
+```
+
+The classifier uses the base CV and raw-record profile, with the current
+`filters.rules` from `config.yaml` as preference context; there is no copied
+rule list to keep synchronized. Run a local `llama-server` at the configured
+endpoint (default `http://127.0.0.1:1235/v1`) to use it:
 
 ```yaml
 ai_filter:
-  enabled: true
+  enabled: false   # model use is opted into per run with --use-ai-filter
   minimum_score: 0.70
 ```
 
@@ -511,10 +533,10 @@ for this cutoff. Applying it immediately reclassifies scored audit posts,
 updates the active review queue, and opens the refreshed list without another
 model run. Jobs intentionally archived or moved to Trash stay there.
 
-If the model server or agent is unavailable, JobSaver logs one warning and
-continues the run with the keyword fallback. Historical audits use the same
-AI-first order. The Rule analysis page's **Reevaluate** button remains a fast
-keyword-only re-evaluation; it does not make model requests.
+If the model server or agent is unavailable during an opted-in scan, JobSaver
+logs one warning and continues with keyword rules. Historical audits follow the
+same setting. The Rule analysis page's **Reevaluate** button and
+`--reevaluate-rules` command always use keyword rules only.
 
 ### Prepare the local agents before job work
 
@@ -690,7 +712,8 @@ PIPELINE_PYTHON="C:\...\python.exe"
 | `telegram.api_id` / `api_hash` / `phone` | — | credentials from my.telegram.org |
 | `telegram.session_dir` | `sessions` | where the login session is stored |
 | `sources` | — | list of channels/groups (`@name`, `-100…`, `t.me/…`) — edit with `--sources add/set/remove` |
-| `filters.rules` | — | ordered rules, index 0 wins — edit with `--rules add/set/remove` |
+| `filters.rules` | — | ordered rules grouped by `@tier:1`–`@tier:4` markers — edit with `--rules add/set/remove` |
+| `filters.tier_min_matches` | `2` | same-polarity hits required in each Tier 2–4 group |
 | `filters.must_include` | `[]` | AND list — all must appear literally |
 | `filters.exclude_symbol` | `!` | prefix marking an exclusion rule |
 | `filters.case_sensitive` | `false` | exact case matching |
