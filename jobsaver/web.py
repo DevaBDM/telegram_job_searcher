@@ -18,7 +18,8 @@ is a button (and the same key still works on the page, outside a text field):
 
     o/Enter = open in Telegram
     n       = skip + open the next post
-    >       = next (do not open)
+    -       = previous post
+    +       = next (do not open)
     x       = delete + open next
     d       = delete, then next
     z       = archive + open next  (restore, when walking the archive)
@@ -325,7 +326,8 @@ SCRIPT = r"""
     var map = {
       o: "act-open", O: "act-open", Enter: "act-open",
       n: "act-n", N: "act-n",
-      ">": "act-gt",
+      "-": "act-prev",
+      "+": "act-gt",
       x: "act-x", X: "act-x",
       d: "act-d", D: "act-d",
       z: "act-z", Z: "act-z",
@@ -646,6 +648,7 @@ def render_review(
     total_archived: int,
     total_trashed: int,
     message: str = "",
+    undo_id: str = "",
     error: str = "",
     paused: bool = False,
 ) -> bytes:
@@ -657,6 +660,13 @@ def render_review(
         f'<a class="btn" href="{_e(base_active)}">Active</a> '
         f'<a class="btn" href="{_e(base_archive)}">Archive ({total_archived})</a> '
         f'<a class="btn" href="{_e(base_trash)}">Trash ({total_trashed})</a>'
+    )
+    undo_control = (
+        _action_form(
+            int(undo_id), token, "active", query, channel,
+            action="undo_trash", label="Undo trash", button_id="act-undo",
+        )
+        if undo_id.isdigit() else ""
     )
     search = f"""
 <form class="search" method="get" action="/">
@@ -677,7 +687,7 @@ def render_review(
         body = (
             f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}'
             f'<div class="empty"><p>{_e(note)}</p>'
-            f'<p><a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
+            f'<p>{undo_control}<a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
         )
         return _layout("JobSaver review", body, token=token, counts=counts)
 
@@ -691,7 +701,7 @@ def render_review(
         )
         body = (
             f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}'
-            f'<div class="empty">{empty}</div>'
+            f'<div class="empty">{empty}{undo_control}</div>'
         )
         return _layout("JobSaver review", body, token=token, counts=counts)
 
@@ -700,6 +710,8 @@ def render_review(
         notice = f'<div class="card" style="border-color:#6b2b2b;color:#ffb4b4">{_e(error)}</div>'
     elif message:
         notice = f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
+    if undo_control:
+        notice += f'<div class="card">{undo_control}</div>'
 
     row_id = _value(row, "id")
     link = _link(row)
@@ -714,16 +726,15 @@ def render_review(
         if link and deep
         else ""
     )
-    confirm_del = "Move this post to Trash? You can restore it later."
     previous_href = (
         _review_query(token, view=view, query=query, channel=channel, row_id=previous_id)
         if previous_id is not None
         else "#"
     )
     previous_button = (
-        f'<a class="btn" href="{_e(previous_href)}">← Previous</a>'
+        f'<a class="btn" id="act-prev" href="{_e(previous_href)}">← Previous (-)</a>'
         if previous_id is not None
-        else '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">← Previous</span>'
+        else '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">← Previous (-)</span>'
     )
     if trashed:
         delete_controls = (
@@ -733,8 +744,8 @@ def render_review(
         archive_control = ""
     else:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions", confirm=confirm_del)
-            + _action_form(row_id, token, view, query, channel, action="delete", label="Trash (d)", button_id="act-d", kind="danger danger-actions", confirm=confirm_del)
+            _action_form(row_id, token, view, query, channel, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
+            + _action_form(row_id, token, view, query, channel, action="delete", label="Trash (d)", button_id="act-d", kind="danger danger-actions")
         )
         archive_control = _action_form(row_id, token, view, query, channel, action=archive_action, label=archive_label, button_id="act-z")
 
@@ -744,7 +755,7 @@ def render_review(
   {web_btn}
   {_action_form(row_id, token, view, query, channel, action="next_open", label="Skip + open next (n)", button_id="act-n")}
   {previous_button}
-  {_action_form(row_id, token, view, query, channel, action="next", label="Next (>)", button_id="act-gt")}
+  {_action_form(row_id, token, view, query, channel, action="next", label="Next (+)", button_id="act-gt")}
   {delete_controls}
   {archive_control}
   <button type="button" id="act-s">Show text (s)</button>
@@ -862,7 +873,7 @@ def render_review(
     {_badges(entry)}
   </div>
   <dl class="meta" style="margin-top:12px">
-    <dt>matched rule</dt><dd>{_e(_value(row, "matched"))}</dd>
+    <dt>matched rules</dt><dd>{_e(_value(row, "matched"))}</dd>
     <dt>match score</dt><dd>{score_display} <span class="sub">profile fit, not hiring odds</span></dd>
     <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
     <dt>posted</dt><dd>{_e(posted)}</dd>
@@ -914,6 +925,7 @@ def render_review(
 def render_analysis(
     *, token: str, rows: list[Mapping[str, Any]], counts: Mapping[str, int],
     rules: list[str], decision: str = "", query: str = "", message: str = "",
+    undo_id: int = 0,
     from_date: str = "", to_date: str = "", total: int = 0,
     page: int = 1, page_size: int = 100,
     minimum_score: float = 0.70,
@@ -924,6 +936,11 @@ def render_analysis(
         nav.append(f'<a class="btn" href="/analysis?{_e(qs)}">{label} ({sum(counts.values()) if not key else counts.get(key, 0)})</a>')
 
     cards: list[str] = []
+    analysis_context = (
+        f'<input type="hidden" name="decision" value="{_e(decision)}">'
+        f'<input type="hidden" name="q" value="{_e(query)}">'
+        f'<input type="hidden" name="page" value="{int(page)}">'
+    )
     for row in rows:
         result = str(row.get("decision") or "UNMATCHED")
         matched = json.loads(str(row.get("matched_rules") or "[]"))
@@ -935,16 +952,22 @@ def render_analysis(
         local_action = ""
         if result == "INCLUDE" and (not saved_id or saved_deleted or row.get("_saved_archived")):
             local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
-              {_token_input(token)}<input type="hidden" name="action" value="promote">
+              {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
               <button class="primary" type="submit">Add / restore to active review</button></form>'''
         elif saved_id and not saved_deleted:
             local_action = f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
             if result != "INCLUDE":
-                local_action += f'''<form method="post" action="/analysis/item/{int(row['id'])}/action" onsubmit="return confirm('Move this saved job to Trash?')">
-                  {_token_input(token)}<input type="hidden" name="action" value="trash">
+                local_action += f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+                  {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="trash">
                   <button class="danger" type="submit">Trash false positive</button></form>'''
         elif saved_deleted:
-            local_action = '<span class="muted">Already in Trash</span>'
+            local_action = (
+                f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+                  {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="undo_trash">
+                  <button type="submit">Undo trash</button></form>'''
+                if undo_id == int(row["id"])
+                else '<span class="muted">Already in Trash</span>'
+            )
         if saved_score_hidden:
             local_action = (
                 '<span class="muted">Below cutoff · hidden from active jobs</span> '
@@ -975,10 +998,10 @@ def render_analysis(
 <section class="card">
   <h2>Rule analysis</h2>
   <p>Posts examined: {sum(counts.values())} · Included: {counts.get('INCLUDE', 0)} · Excluded: {counts.get('EXCLUDE', 0)} · Unmatched: {counts.get('UNMATCHED', 0)}</p>
-  <p class="hint">The AI classifier is primary during scans. This editor controls the fallback rules; reevaluating here runs the keyword matcher only, without model requests.</p>
+  <p class="hint">The AI classifier is primary during scans. This editor controls fallback rules; reevaluating here uses the keyword matcher only. Use @tier:1–@tier:4 lines to start each group. Tier 1 decides on one hit; Tiers 2–4 need the configured number of distinct positive or negative hits within that tier.</p>
   <form method="post" action="/analysis/rules/action">
     {_token_input(token)}
-    <label for="analysis-rules"><strong>Ordered rules</strong> (one per line; prefix exclusions with !)</label>
+    <label for="analysis-rules"><strong>Tiered rules</strong> (one per line; use @tier:1–@tier:4 markers and prefix exclusions with !)</label>
     <textarea id="analysis-rules" name="rules" spellcheck="false">{_e(chr(10).join(rules))}</textarea>
     <div class="row"><button class="primary" type="submit">Save rules and reevaluate with fallback</button></div>
   </form>
@@ -1020,7 +1043,10 @@ def render_analysis(
     return _layout("JobSaver rule analysis", body, token=token, counts="Scan decisions")
 
 
-def render_run(run: Mapping[str, Any], *, token: str, row_id: Any, view: str = "active") -> bytes:
+def render_run(
+    run: Mapping[str, Any], *, token: str, row_id: Any,
+    view: str = "active", query: str = "", channel: str = "",
+) -> bytes:
     status = run["status"]
     lines = "\n".join(run["lines"][-400:])
     elapsed = run.get("seconds")
@@ -1040,7 +1066,10 @@ def render_run(run: Mapping[str, Any], *, token: str, row_id: Any, view: str = "
             + (f'<div class="card"><strong>Files written or changed</strong><ul>{items}</ul></div>' if items else "")
         )
 
-    back = _review_query(token, view=view, row_id=row_id) if row_id else f"/?t={quote(token)}"
+    back = (
+        _review_query(token, view=view, query=query, channel=channel, row_id=row_id)
+        if row_id else _review_query(token, view=view, query=query, channel=channel)
+    )
     body = f"""
 {refresh}
 <p class="muted"><a href="{back}">← back to the review</a></p>
@@ -1072,6 +1101,8 @@ class _Run:
         self.kind = kind
         self.row_id = row_id
         self.view = "active"
+        self.query = ""
+        self.channel = ""
         self.status = "running"
         self.started = time.monotonic()
         self.lines: list[str] = []
@@ -1091,6 +1122,9 @@ class _Run:
                 "id": self.id,
                 "kind": self.kind,
                 "row_id": self.row_id,
+                "view": self.view,
+                "query": self.query,
+                "channel": self.channel,
                 "status": self.status,
                 "lines": list(self.lines),
                 "summary": self.summary,
@@ -1611,6 +1645,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         wanted_id: str,
         auto_open: bool,
         message: str = "",
+        undo_id: str = "",
         paused: bool = False,
     ) -> None:
         rows, total_saved, total_archived, total_trashed = self._queue(view, query, channel)
@@ -1630,6 +1665,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             previous_id = _previous_id(rows, int(row["id"]))
             telegram_text, telegram_text_status = self._ensure_post_text(row)
             telegram_text_url = f"/job/{int(row['id'])}/text?{urlencode({'t': token})}"
+            # Start fetching both neighbors while the current post is open.
+            if index > 1:
+                self._ensure_post_text(rows[index - 2])
+            if index < len(rows):
+                self._ensure_post_text(rows[index])
         body = render_review(
             row,
             token=token,
@@ -1652,6 +1692,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             total_archived=total_archived,
             total_trashed=total_trashed,
             message=message,
+            undo_id=undo_id,
             paused=paused,
         )
         self._send(200, body)
@@ -1700,6 +1741,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             wanted_id=params.get("id", ""),
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
+            undo_id=params.get("undo", "") if params.get("undo", "").isdigit() else "",
             paused=params.get("done") == "1",
         )
 
@@ -1733,6 +1775,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self._send(200, render_analysis(
             token=token, rows=rows, counts=counts, rules=list(self.server.config.filters.rules),
             decision=decision, query=query, message=message or params.get("msg", ""),
+            undo_id=int(params.get("undo", "0")) if params.get("undo", "0").isdigit() else 0,
             from_date=(today - timedelta(days=120)).isoformat(), to_date=today.isoformat(),
             total=total, page=page, page_size=page_size,
             minimum_score=self.server.config.ai_filter.minimum_score,
@@ -1805,6 +1848,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._error_page(400, "Invalid analysis post id.", token)
             return
         action = form.get("action")
+        undo_id = 0
         with self._store() as store:
             if action == "promote":
                 saved_id = store.promote_scan_audit(
@@ -1814,10 +1858,31 @@ class ReviewHandler(BaseHTTPRequestHandler):
             elif action == "trash":
                 changed = store.trash_scan_audit_post(audit_id)
                 msg = "False positive moved to Trash; audit history was kept." if changed else "No active local job was changed."
+                if changed:
+                    undo_id = audit_id
+            elif action == "undo_trash":
+                audit = store.get_scan_audit(audit_id)
+                saved = (
+                    store.find_saved(int(audit["chat_id"]), int(audit["message_id"]))
+                    if audit else None
+                )
+                changed = bool(
+                    saved and saved["deleted_at"]
+                    and store.restore_deleted(int(audit["chat_id"]), int(audit["message_id"]))
+                )
+                msg = "Trash undone; the job was restored." if changed else "This job is no longer in Trash."
             else:
                 self._error_page(400, "Unknown analysis action.", token)
                 return
-        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': msg})}")
+        params = {
+            "t": token, "msg": msg,
+            "decision": form.get("decision", ""),
+            "q": form.get("q", ""),
+            "page": form.get("page", "1") if form.get("page", "1").isdigit() else "1",
+        }
+        if undo_id:
+            params["undo"] = str(undo_id)
+        self._redirect(f"/analysis?{urlencode(params)}")
 
     def _rescan_analysis(self, form: Mapping[str, str], token: str) -> None:
         try:
@@ -1899,10 +1964,27 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 + urlencode({"msg": "Deadline updated. The review order is refreshed."})
             )
             return
+        if action == "undo_trash":
+            with self._store() as store:
+                restored = store.restore_deleted(row["chat_id"], row["message_id"])
+            if not restored:
+                self._error_page(409, "This job is no longer in Trash.", token)
+                return
+            restore_view = "archive" if row["archived_at"] else "active"
+            self._redirect(
+                _review_query(
+                    token, view=restore_view, query=form.get("q", ""),
+                    channel=form.get("channel", ""), row_id=current_id,
+                )
+                + "&"
+                + urlencode({"msg": "Trash undone. Job restored."})
+            )
+            return
         rows, _saved, _archived, _trashed = self._queue(view, query, channel)
         following = _next_id(rows, current_id)
         open_next = action in {"next_open", "delete_open", "archive_open", "restore_open", "restore_trash_open"}
         message = ""
+        undo_id = ""
 
         with self._store() as store:
             if action in {"archive", "archive_open"}:
@@ -1912,8 +1994,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 store.archive_saved(row["chat_id"], row["message_id"], archived=False)
                 message = "Restored to the review list."
             elif action in {"delete", "delete_open"}:
-                store.delete_saved(row["chat_id"], row["message_id"])
-                message = "Moved to Trash. The job and its metadata are retained there."
+                changed = store.delete_saved(row["chat_id"], row["message_id"])
+                message = (
+                    "Moved to Trash. The job and its metadata are retained there."
+                    if changed else "This job was already in Trash."
+                )
+                if changed:
+                    undo_id = str(current_id)
             elif action in {"restore_trash", "restore_trash_open"}:
                 store.restore_deleted(row["chat_id"], row["message_id"])
                 message = "Restored from Trash."
@@ -1925,6 +2012,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
         # CLI never wraps: after the last post the walk ends.
         if following is None:
+            query_args = {"msg": message or "End of the queue."}
+            if undo_id:
+                query_args["undo"] = undo_id
             self._redirect(
                 _review_query(
                     token,
@@ -1934,9 +2024,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     done=True,
                 )
                 + "&"
-                + urlencode({"msg": message or "End of the queue."})
+                + urlencode(query_args)
             )
             return
+        query_args = {"msg": message} if message else {}
+        if undo_id:
+            query_args["undo"] = undo_id
         self._redirect(
             _review_query(
                 token,
@@ -1946,7 +2039,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 row_id=following,
                 open_next=open_next,
             )
-            + (("&" + urlencode({"msg": message})) if message else "")
+            + (("&" + urlencode(query_args)) if query_args else "")
         )
 
     def _start_run(self, path: str, form: Mapping[str, str], token: str) -> None:
@@ -1978,6 +2071,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 return
             run = _Run("Read-only documented check", row_id)
             run.view = form.get("view", "active")
+            run.query = form.get("q", "")
+            run.channel = form.get("channel", "")
             with self.server.runs_lock:
                 self.server.runs[run.id] = run
             threading.Thread(
@@ -2024,6 +2119,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             action,
             token,
             form.get("view", "active"),
+            query=form.get("q", ""),
+            channel=form.get("channel", ""),
             status=status,
             applied_date=applied_date,
         )
@@ -2041,6 +2138,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         # "back to the review" returns to the post you were looking at.
         run = _Run(action, form.get("id") or None)
         run.view = "archive" if form.get("view") == "archive" else "active"
+        run.query = form.get("q", "")
+        run.channel = form.get("channel", "")
         with self.server.runs_lock:
             self.server.runs[run.id] = run
         thread = threading.Thread(
@@ -2077,11 +2176,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
         token: str,
         view: str,
         *,
+        query: str = "",
+        channel: str = "",
         status: str = "",
         applied_date: str = "",
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
         run.view = "archive" if view == "archive" else "active"
+        run.query = query
+        run.channel = channel
         with self.server.runs_lock:
             self.server.runs[run.id] = run
         thread = threading.Thread(
@@ -2102,7 +2205,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         self._send(
             200,
-            render_run(run.snapshot(), token=token, row_id=run.row_id, view=run.view),
+            render_run(
+                run.snapshot(), token=token, row_id=run.row_id, view=run.view,
+                query=run.query, channel=run.channel,
+            ),
         )
 
 
