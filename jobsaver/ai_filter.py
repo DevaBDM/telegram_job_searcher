@@ -78,7 +78,7 @@ def create_filter(
         matching_rules=tuple(filter_config.rules),
         must_include=tuple(filter_config.must_include),
         exclude_symbol=filter_config.exclude_symbol,
-        include_override_min_matches=filter_config.include_override_min_matches,
+        include_override_min_matches=filter_config.tier_min_matches,
     )
     return package.Filter(settings)
 

@@ -36,41 +36,45 @@ filters:
   exclude_symbol: "!"            # prefix for exclusion rules (default "!")
 
   # Approximate substring matching (misspelling tolerance).
-  #   fuzzy: true        → also matches via rapidfuzz partial_ratio
+  #   fuzzy: true        → also matches similar word/phrase windows
   #   fuzzy_threshold: 70 → minimum score (0-100); lower = more lenient
   fuzzy: false
   fuzzy_threshold: 70
-  # If an exclusion matches, include the post when this many distinct positive
-  # rules also match. Set to 1 to let any positive rule override an exclusion.
-  include_override_min_matches: 2
-
   # Ordered matching rules (Aho-Corasick automaton).
-  # Position defines priority: index 0 is highest priority.
-  # "Lowest index wins": a higher-priority inclusion overrides a lower-priority
-  # exclusion, and a higher-priority exclusion overrides a lower-priority inclusion.
+  # @tier markers group the fallback rules and change inclusion behavior.
   #
   # Forms:
   #   "Software Developer"   substring include
   #   "!Marketing"           substring exclude ("!" = exclude_symbol)
   #   "w:IT"                 whole-word include — "IT" but not "with"/"position"
-  #   "!w:IT"                whole-word exclude
+  #   "!w:IT"                whole-word exclude (whole-word rules can be excluded too)
   #   "re:\b(?:api|rest)\b"  regular expression (no fuzzy)
   #   "!re:\bintern\b"       regular expression exclude (no fuzzy)
   #
   # fuzzy: true applies to plain substring rules only; w: and re: stay exact.
   rules:
-    - "lead architect"           # index 0: INCLUDE (beats any exclusion below)
-    - "!unpaid"                  # index 1: EXCLUDE
-    - "!commission only"         # index 2: EXCLUDE
-    - "!internship"              # index 3: EXCLUDE
-    - "!intern"                  # index 4: EXCLUDE
-    - "python"                   # index 5: INCLUDE
-    - "django"                   # index 6: INCLUDE
-    - "fastapi"                  # index 7: INCLUDE
-    - "backend developer"        # index 8: INCLUDE
-    - "data engineer"            # index 9: INCLUDE
-    - "full stack"               # index 10: INCLUDE
-    - "w:IT"                     # index 11: whole-word INCLUDE (no fuzzy)
+    - "@tier:1"                  # direct include
+    - "lead architect"
+    - "@tier:1"                  # single-hit exclusions if no direct positive hit
+    - "!unpaid"
+    - "!commission only"
+    - "!internship"
+    - "!intern"
+    - "@tier:2"                  # later positives and negatives need enough hits
+    - "python"
+    - "django"
+    - "fastapi"
+    - "backend developer"
+    - "data engineer"
+    - "full stack"
+    - "!senior-only"
+    - "@tier:3"                  # next fallback tier
+    - "office assistant"
+    - "@tier:4"                  # broad fallback tier
+    - "w:IT"                     # whole-word include (no fuzzy)
+
+  # Distinct same-polarity matches required in each Tier 2–4 group.
+  tier_min_matches: 2
 
   # ALL of these must appear in the post (AND logic). Leave empty to disable.
   must_include: []
@@ -78,10 +82,10 @@ filters:
   # - "addis ababa"
 
 ai_filter:
-  # Primary profile-aware classifier for every post. When disabled or its
-  # model cannot be reached, JobSaver uses filters.rules as the fallback.
+  # The rules are the default. Opt in per run with --use-ai-filter to apply
+  # the profile-aware classifier; if it cannot be reached, rules are fallback.
   # The current rules are passed to the agent as user-preference context.
-  enabled: false
+  enabled: false  # --use-ai-filter opts in for an individual run
   # Leave empty to use the sibling vault path:
   # 15 - Career & Portfolio/agent_filter_jobs
   agent_path: ""

@@ -447,6 +447,10 @@ class Store:
                     "WHERE chat_id = ? AND message_id = ?",
                     (match_score, chat_id, message_id),
                 )
+            cursor.execute(
+                "UPDATE saved_messages SET matched = ? WHERE chat_id = ? AND message_id = ?",
+                (", ".join(matched_rules), chat_id, message_id),
+            )
 
     def scan_audit_counts(self) -> dict[str, int]:
         counts = {"INCLUDE": 0, "EXCLUDE": 0, "UNMATCHED": 0}
@@ -498,7 +502,7 @@ class Store:
         offset = 0
         while True:
             batch = self._conn.execute(
-                "SELECT id, text FROM scan_audit ORDER BY id LIMIT 500 OFFSET ?", (offset,)
+                "SELECT id, chat_id, message_id, text FROM scan_audit ORDER BY id LIMIT 500 OFFSET ?", (offset,)
             ).fetchall()
             if not batch:
                 break
@@ -507,23 +511,42 @@ class Store:
                     result = matcher.match(row["text"])
                     rules = list(result.rule_hits)
                     if result.decision.value == "INCLUDE":
-                        reason = "included by " + ", ".join(result.keywords)
-                        if result.excluded_by:
+                        reason = "included by " + (result.matched_keyword or ", ".join(result.keywords))
+                        if result.matched_tier == 1:
+                            reason += "; direct Tier 1 match"
+                        elif result.matched_tier:
                             reason += (
-                                f"; overrode {result.excluded_by} with "
-                                f"{len(result.keywords)} positive rule matches"
+                                f"; Tier {result.matched_tier} positive threshold met "
+                                f"({result.tier_match_count}/{matcher.tier_min_matches})"
                             )
+                        if result.excluded_by:
+                            reason += f"; included despite {result.excluded_by}"
                     elif result.decision.value == "EXCLUDE":
-                        include_count = sum(1 for rule in rules if not rule.startswith(matcher.exclude_symbol))
-                        reason = f"excluded by {result.excluded_by}; {include_count} positive rule(s) also matched"
+                        if getattr(matcher, "has_tier_markers", False):
+                            reason = (
+                                f"excluded by {result.excluded_by}; Tier {result.matched_tier} "
+                                f"exclusion threshold met ({result.tier_match_count}/"
+                                f"{matcher.tier_min_matches})"
+                            )
+                        else:
+                            include_count = sum(1 for rule in rules if not rule.startswith(matcher.exclude_symbol))
+                            reason = f"excluded by {result.excluded_by}; {include_count} positive rule(s) also matched"
                     elif result.excluded_by and result.excluded_by.startswith("missing:"):
                         reason = "unmatched: " + result.excluded_by
+                    elif getattr(matcher, "has_tier_markers", False) and rules:
+                        reason = (
+                            "unmatched: no tier reached its required number of distinct matches"
+                        )
                     else:
                         reason = "unmatched: no inclusion rule matched"
                     write.execute(
                         "UPDATE scan_audit SET decision=?, reason=?, matched_rules=?, evaluated_at=? WHERE id=?",
                         (result.decision.value, reason,
                          json.dumps(rules, ensure_ascii=False), _now(), row["id"]),
+                    )
+                    write.execute(
+                        "UPDATE saved_messages SET matched=? WHERE chat_id=? AND message_id=?",
+                        (", ".join(result.keywords), row["chat_id"], row["message_id"]),
                     )
                     updated += 1
             offset += len(batch)

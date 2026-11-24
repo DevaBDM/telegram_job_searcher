@@ -57,7 +57,7 @@ class TelegramConfig:
 
 @dataclass
 class FilterConfig:
-    """Ordered matching rules. Index 0 has the highest priority.
+    """Matching rules grouped by optional ``@tier:1``–``@tier:4`` markers.
 
     Rule forms (all live in ``rules``)::
 
@@ -67,6 +67,7 @@ class FilterConfig:
         "!w:IT"                   whole-word exclude (no fuzzy)
         "re:\\b(?:api|rest)\\b"     regular expression include (no fuzzy)
         "!re:\\bintern\\b"          regular expression exclude (no fuzzy)
+        "@tier:3"                   begin the Tier 3 group
     """
 
     rules: List[str] = field(default_factory=list)
@@ -75,7 +76,7 @@ class FilterConfig:
     case_sensitive: bool = False
     fuzzy: bool = False          # approximate matching for plain substring rules
     fuzzy_threshold: int = 70    # 0-100, lower = more lenient (only when fuzzy is true)
-    include_override_min_matches: int = 2  # include matches needed to override an exclusion
+    tier_min_matches: int = 2  # distinct same-polarity hits required in each later tier
 
 
 @dataclass
@@ -364,13 +365,13 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         fuzzy_threshold=_as_int(
             raw_filters.get("fuzzy_threshold"), 70, "filters.fuzzy_threshold"
         ),
-        include_override_min_matches=_as_int(
-            raw_filters.get("include_override_min_matches"), 2,
-            "filters.include_override_min_matches",
+        tier_min_matches=_as_int(
+            raw_filters.get("tier_min_matches", raw_filters.get("include_override_min_matches")), 2,
+            "filters.tier_min_matches",
         ),
     )
-    if filters.include_override_min_matches < 1:
-        raise ConfigError("filters.include_override_min_matches must be at least 1.")
+    if filters.tier_min_matches < 1:
+        raise ConfigError("filters.tier_min_matches must be at least 1.")
     if filters.fuzzy and not (0 <= filters.fuzzy_threshold <= 100):
         raise ConfigError(
             "filters.fuzzy_threshold must be between 0 and 100, "
