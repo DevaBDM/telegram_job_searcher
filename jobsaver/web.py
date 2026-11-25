@@ -22,6 +22,8 @@ is a button (and the same key still works on the page, outside a text field):
     +       = next (do not open)
     x       = delete + open next
     d       = delete, then next
+    u       = undo last trash action, when available
+    f       = add/remove the current post from Focus
     z       = archive + open next  (restore, when walking the archive)
     a       = tailor CV + letter
     j       = note only
@@ -36,6 +38,7 @@ from __future__ import annotations
 import html
 import asyncio
 from dataclasses import replace
+from collections import Counter, defaultdict
 import ipaddress
 import json
 import logging
@@ -44,6 +47,7 @@ import secrets
 import socket
 import threading
 import time
+import unicodedata
 import webbrowser
 from datetime import date, datetime, time as dt_time, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,6 +63,17 @@ from .matcher import KeywordMatcher
 from . import runner as runner_module
 from .runner import JobSaver
 from .store import Store, from_db
+
+try:
+    from rapidfuzz.fuzz import partial_ratio as _partial_ratio
+    from rapidfuzz.fuzz import ratio as _text_ratio
+except ImportError:  # stdlib-only UI fallback if optional fuzzy matching is absent
+    from difflib import SequenceMatcher
+
+    def _text_ratio(left: str, right: str) -> float:
+        return SequenceMatcher(None, left, right).ratio() * 100
+
+    _partial_ratio = None
 
 MAX_BODY_BYTES = 2_000_000
 NOTES_PREFIX = "25 - Opportunities Pipeline/Jobs & Internships/"
@@ -105,6 +120,7 @@ button.primary:hover, a.btn.primary:hover { background: #2a7cf5; }
 button.danger { border-color: #6b2b2b; color: #ffb4b4; }
 button.danger:hover { background: #4a2020; }
 .channel { font-weight: 600; font-size: 18px; }
+.similar-next { margin-left: auto; }
 .sub { color: #8f99a4; font-size: 12.5px; }
 .chip { display: inline-block; font-size: 11.5px; padding: 1px 7px; margin-left: 6px;
         border-radius: 999px; background: #223042; color: #9fc7f5; border: 1px solid #2c435c; }
@@ -180,6 +196,53 @@ SCRIPT = r"""
     try { sessionStorage.setItem(scrollKey, JSON.stringify({y: window.scrollY, at: Date.now()})); }
     catch (err) {}
   };
+  var pageMarkupCache = Object.create(null);
+  var pageMarkupPending = Object.create(null);
+  var pageCacheVersion = 0;
+  var clearReviewPageCache = function () {
+    pageCacheVersion += 1;
+    pageMarkupCache = Object.create(null);
+    pageMarkupPending = Object.create(null);
+  };
+  var fetchReviewPage = function (url) {
+    if (pageMarkupCache[url]) return Promise.resolve(pageMarkupCache[url]);
+    if (pageMarkupPending[url]) return pageMarkupPending[url];
+    var version = pageCacheVersion;
+    pageMarkupPending[url] = fetch(url, {cache: "no-store"})
+      .then(function (response) {
+        if (!response.ok) throw new Error("Review page request failed");
+        return response.text();
+      })
+      .then(function (markup) {
+        if (version === pageCacheVersion) {
+          pageMarkupCache[url] = markup;
+          delete pageMarkupPending[url];
+        }
+        return markup;
+      })
+      .catch(function (err) {
+        if (version === pageCacheVersion) delete pageMarkupPending[url];
+        throw err;
+      });
+    return pageMarkupPending[url];
+  };
+  var prefetchReviewPage = function (url) {
+    fetchReviewPage(url).catch(function () {});
+  };
+  var replaceReviewPage = function (markup, url, restoreY, push, previousY) {
+    var parsed = new DOMParser().parseFromString(markup, "text/html");
+    if (!parsed.body || !parsed.querySelector("main")) return false;
+    if (push) {
+      history.replaceState(Object.assign({}, history.state || {}, {scrollY: previousY}), "", location.href);
+      history.pushState({scrollY: restoreY}, "", url);
+    }
+    document.title = parsed.title;
+    document.body.setAttribute("data-open", parsed.body.getAttribute("data-open") || "0");
+    document.body.innerHTML = parsed.body.innerHTML;
+    initReviewPage();
+    restoreScroll(restoreY);
+    return true;
+  };
   document.addEventListener("submit", function (e) {
     var form = e.target;
     if (!form || !form.method || form.method.toLowerCase() !== "post") return;
@@ -191,6 +254,7 @@ SCRIPT = r"""
     }
     e.preventDefault();
     var y = window.scrollY;
+    clearReviewPageCache();
     // ReviewHandler._body parses application/x-www-form-urlencoded. Sending
     // FormData here makes fetch use multipart/form-data, which the handler
     // cannot decode (so token/rules arrive empty and the action appears inert).
@@ -200,26 +264,12 @@ SCRIPT = r"""
       e.submitter.disabled = true;
       e.submitter.textContent = "Working…";
     }
-    var replacePage = function (markup, url, restoreY, push) {
-      var parsed = new DOMParser().parseFromString(markup, "text/html");
-      if (!parsed.body || !parsed.querySelector("main")) return false;
-      if (push) {
-        history.replaceState(Object.assign({}, history.state || {}, {scrollY: y}), "", location.href);
-        history.pushState({scrollY: restoreY}, "", url);
-      }
-      document.title = parsed.title;
-      document.body.setAttribute("data-open", parsed.body.getAttribute("data-open") || "0");
-      document.body.innerHTML = parsed.body.innerHTML;
-      initReviewPage();
-      restoreScroll(restoreY);
-      return true;
-    };
     fetch(form.action, {method: "POST", body: data, redirect: "follow", cache: "no-store"})
       .then(function (response) {
         return response.text().then(function (markup) {
           if (!response.ok) {
-            replacePage(markup, location.href, y, false);
-          } else if (!replacePage(markup, response.url, y, true)) {
+            replaceReviewPage(markup, location.href, y, false, y);
+          } else if (!replaceReviewPage(markup, response.url, y, true, y)) {
             location.href = response.url;
           }
         });
@@ -233,7 +283,21 @@ SCRIPT = r"""
   document.addEventListener("click", function (e) {
     var link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
     if (!link || link.target === "_blank" || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    try { if (new URL(link.href, location.href).origin === location.origin) rememberScroll(); } catch (err) {}
+    try {
+      var target = new URL(link.href, location.href);
+      if (target.origin !== location.origin) return;
+      if (target.pathname !== "/" || !target.searchParams.has("t")) {
+        rememberScroll();
+        return;
+      }
+      e.preventDefault();
+      var y = window.scrollY;
+      fetchReviewPage(target.href)
+        .then(function (markup) {
+          if (!replaceReviewPage(markup, target.href, y, true, y)) location.href = target.href;
+        })
+        .catch(function () { location.href = target.href; });
+    } catch (err) {}
   });
   var initReviewPage = function () {
     var auto = document.body.getAttribute("data-open") === "1";
@@ -300,22 +364,29 @@ SCRIPT = r"""
         updateAppliedDate();
       };
     }
+    var queueLinks = Array.prototype.slice.call(
+      document.querySelectorAll(".job-list .queue li a[href]")
+    );
+    var currentQueueIndex = queueLinks.findIndex(function (anchor) {
+      return anchor.closest("li").classList.contains("current");
+    });
+    if (currentQueueIndex >= 0) {
+      if (currentQueueIndex > 0) prefetchReviewPage(queueLinks[currentQueueIndex - 1].href);
+      if (currentQueueIndex + 1 < queueLinks.length) prefetchReviewPage(queueLinks[currentQueueIndex + 1].href);
+    }
+    var previousSimilar = document.querySelector("a.similar-prev[href]");
+    if (previousSimilar) prefetchReviewPage(previousSimilar.href);
+    var nextSimilar = document.querySelector("a.similar-next[href]");
+    if (nextSimilar) prefetchReviewPage(nextSimilar.href);
   };
   window.jobSaverInitReview = initReviewPage;
   initReviewPage();
 
   window.addEventListener("popstate", function (e) {
-    fetch(location.href, {cache: "no-store"})
-      .then(function (response) { return response.text(); })
+    fetchReviewPage(location.href)
       .then(function (markup) {
         var y = e.state && typeof e.state.scrollY === "number" ? e.state.scrollY : 0;
-        var parsed = new DOMParser().parseFromString(markup, "text/html");
-        if (!parsed.body || !parsed.querySelector("main")) return location.reload();
-        document.title = parsed.title;
-        document.body.setAttribute("data-open", parsed.body.getAttribute("data-open") || "0");
-        document.body.innerHTML = parsed.body.innerHTML;
-        initReviewPage();
-        restoreScroll(y);
+        if (!replaceReviewPage(markup, location.href, y, false, y)) return location.reload();
       })
       .catch(function () { location.reload(); });
   });
@@ -330,6 +401,8 @@ SCRIPT = r"""
       "+": "act-gt",
       x: "act-x", X: "act-x",
       d: "act-d", D: "act-d",
+      u: "act-undo", U: "act-undo",
+      f: "act-focus", F: "act-focus",
       z: "act-z", Z: "act-z",
       a: "act-a", A: "act-a",
       j: "act-j", J: "act-j",
@@ -446,8 +519,14 @@ def _token_input(token: str) -> str:
     return f'<input type="hidden" name="t" value="{_e(token)}">'
 
 
-def _filter_rows(rows: list[Any], *, query: str, channel: str) -> list[Any]:
+def _filter_rows(rows: list[Any], *, query: str, channel: str, deadline: str = "") -> list[Any]:
     filtered = list(rows)
+    if deadline:
+        try:
+            deadline = date.fromisoformat(deadline).isoformat()
+        except ValueError:
+            return []
+        filtered = [r for r in filtered if str(_value(r, "deadline", ""))[:10] == deadline]
     if channel:
         filtered = [r for r in filtered if str(_value(r, "chat_title")) == channel]
     if query:
@@ -465,10 +544,167 @@ def _filter_rows(rows: list[Any], *, query: str, channel: str) -> list[Any]:
                 if needle
                 in " ".join(
                     str(_value(r, key))
-                    for key in ("chat_title", "matched", "deadline", "message_date", "link")
+                    for key in ("chat_title", "matched", "deadline", "message_date", "link", "post_text")
                 ).casefold()
             ]
     return filtered
+
+
+_DATE_TOKENS = re.compile(
+    r"\b(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}|"
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+20\d{2}|"
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+20\d{2})?)\b",
+    re.IGNORECASE,
+)
+
+
+def _similarity_text(row: Any) -> str:
+    text = str(_value(row, "post_text", "") or "")
+    text = re.sub(r"https?://\S+", " ", text, flags=re.IGNORECASE)
+    text = _DATE_TOKENS.sub(" ", text)
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return " ".join(re.findall(r"[\w]+", text, flags=re.UNICODE))
+
+
+def _post_similarity_detail(left: str, right: str) -> tuple[float, bool]:
+    """Return the similarity and whether a long digest contains the short post."""
+    if not left or not right:
+        return 0.0, False
+    score = _text_ratio(left, right)
+    contained = False
+    if _partial_ratio is not None and min(len(left), len(right)) >= 700:
+        if max(len(left), len(right)) >= min(len(left), len(right)) * 1.2:
+            partial = float(_partial_ratio(left, right))
+            contained = partial > 80.0
+            score = max(score, partial)
+    return score, contained
+
+
+def _post_similarity(left: str, right: str) -> float:
+    return _post_similarity_detail(left, right)[0]
+
+
+def _preferred_post(row: Any, text: str | None = None) -> tuple[int, int, float, str]:
+    raw_deadline = str(_value(row, "deadline", "") or "")[:10]
+    try:
+        deadline_ordinal = date.fromisoformat(raw_deadline).toordinal()
+    except ValueError:
+        deadline_ordinal = 0
+    text_length = len(text if text is not None else _similarity_text(row))
+    try:
+        score = float(_value(row, "match_score", 0) or 0)
+    except (TypeError, ValueError):
+        score = 0.0
+    return deadline_ordinal, text_length, score, str(_value(row, "message_date", "") or "")
+
+
+def _similarity_groups(rows: list[Any]) -> list[list[dict[str, Any]]]:
+    """Group posts over 80% alike (or a close standalone post inside a digest)."""
+    threshold = 80.0
+    prepared = [(dict(row), _similarity_text(row)) for row in rows]
+    if len(prepared) < 2:
+        return [[item[0]] for item in prepared]
+
+    # Build a word-shingle index first. This reduces hundreds of posts to a
+    # small set of plausible pairs before the more expensive fuzzy comparison.
+    features: list[set[int]] = []
+    inverted: dict[int, list[int]] = defaultdict(list)
+    exact: dict[str, list[int]] = defaultdict(list)
+    for index, (row, text) in enumerate(prepared):
+        words = text.split()
+        grams = {hash(tuple(words[pos : pos + 5])) for pos in range(max(0, len(words) - 4))}
+        if not grams and text:
+            grams = {hash(text)}
+        features.append(grams)
+        if text:
+            exact[text].append(index)
+        for gram in grams:
+            inverted[gram].append(index)
+
+    pair_counts: Counter[tuple[int, int]] = Counter()
+    # Common boilerplate shingles add noise. Exact whole-post repeats are
+    # retained separately above; rarer shingles find edited and contained text.
+    frequency_limit = max(8, min(16, len(prepared) // 45))
+    for indices in inverted.values():
+        if len(indices) > frequency_limit:
+            continue
+        for offset, left in enumerate(indices):
+            for right in indices[offset + 1 :]:
+                pair_counts[(left, right)] += 1
+    candidate_previous: dict[int, set[int]] = defaultdict(set)
+    for (left, right), shared in pair_counts.items():
+        needed = max(4, int(min(len(features[left]), len(features[right])) * 0.22))
+        if shared >= needed:
+            candidate_previous[right].add(left)
+    for indices in exact.values():
+        if len(indices) > 1:
+            for offset, right in enumerate(indices):
+                candidate_previous[right].update(indices[:offset])
+
+    groups: list[list[tuple[dict[str, Any], str, int]]] = []
+    group_for_index: dict[int, int] = {}
+    contained_items: dict[int, dict[int, tuple[dict[str, Any], str]]] = defaultdict(dict)
+    for index, (candidate, candidate_text) in enumerate(prepared):
+        if candidate.get("similarity_exempt"):
+            group_for_index[index] = len(groups)
+            groups.append([(candidate, candidate_text, index)])
+            continue
+        matched_group = None
+        candidate_groups = {
+            group_for_index[prior]
+            for prior in candidate_previous.get(index, set())
+            if prior in group_for_index
+        }
+        for group_index in sorted(candidate_groups):
+            group = groups[group_index]
+            if any(item.get("similarity_exempt") for item, _text, _idx in group):
+                continue
+            primary, primary_text, _primary_index = max(
+                group, key=lambda item: _preferred_post(item[0], item[1])
+            )
+            similarity, contained = _post_similarity_detail(candidate_text, primary_text)
+            if similarity > threshold:
+                matched_group = group_index
+                if contained:
+                    contained_items[group_index][id(primary)] = (primary, primary_text)
+                    contained_items[group_index][id(candidate)] = (candidate, candidate_text)
+                break
+        if matched_group is None:
+            group_for_index[index] = len(groups)
+            groups.append([(candidate, candidate_text, index)])
+        else:
+            group_for_index[index] = matched_group
+            groups[matched_group].append((candidate, candidate_text, index))
+
+    result: list[list[dict[str, Any]]] = []
+    for group_index, group in enumerate(groups):
+        if len(group) < 2:
+            result.append([group[0][0]])
+            continue
+        # When one standalone posting is contained in a longer digest, favor the
+        # standalone copy. Otherwise prefer the latest deadline, then detail/score.
+        standalone = list(contained_items.get(group_index, {}).values())
+        primary_item = min(
+            standalone,
+            key=lambda item: (
+                len(item[1]),
+                tuple(-value for value in _preferred_post(item[0], item[1])[:3]),
+            ),
+        ) if standalone else max(group, key=lambda item: _preferred_post(item[0], item[1]))
+        primary = primary_item[0]
+        primary["_similar_count"] = len(group) - 1
+        for item, item_text, _item_index in group:
+            if item is primary:
+                continue
+            item["_similar_to_id"] = primary.get("id")
+            item["_similar_to_title"] = primary.get("chat_title") or "kept post"
+            item["_similarity_pct"] = round(_post_similarity(item_text, primary_item[1]))
+        ordered = [item[0] for item in sorted(group, key=lambda item: item[2])]
+        result.append(ordered)
+    return result
 
 
 def _deadline_search_date(query: str) -> Optional[date]:
@@ -539,6 +775,7 @@ def _review_query(
     view: str,
     query: str = "",
     channel: str = "",
+    deadline: str = "",
     row_id: Any = None,
     open_next: bool = False,
     done: bool = False,
@@ -548,6 +785,8 @@ def _review_query(
         params["q"] = query
     if channel:
         params["channel"] = channel
+    if deadline:
+        params["deadline"] = deadline
     if row_id is not None:
         params["id"] = row_id
     if open_next:
@@ -583,12 +822,14 @@ def _posting_text(row: Mapping[str, Any], entry: Mapping[str, Any], last: str) -
     return ""
 
 
-def _hidden_filters(token: str, view: str, query: str, channel: str) -> str:
+def _hidden_filters(token: str, view: str, query: str, channel: str, deadline: str = "") -> str:
     extra = ""
     if query:
         extra += f'<input type="hidden" name="q" value="{_e(query)}">'
     if channel:
         extra += f'<input type="hidden" name="channel" value="{_e(channel)}">'
+    if deadline:
+        extra += f'<input type="hidden" name="filter_deadline" value="{_e(deadline)}">'
     return (
         f"{_token_input(token)}"
         f'<input type="hidden" name="view" value="{_e(view)}">'
@@ -602,6 +843,7 @@ def _action_form(
     view: str,
     query: str,
     channel: str,
+    deadline: str = "",
     *,
     action: str,
     label: str,
@@ -617,7 +859,7 @@ def _action_form(
     onsubmit = f' onsubmit="return confirm(\'{_e(confirm)}\')"' if confirm else ""
     return f"""
 <form method="post" action="/job/{_e(row_id)}/action"{form_attrs}{onsubmit}>
-  {_hidden_filters(token, view, query, channel)}
+  {_hidden_filters(token, view, query, channel, deadline)}
   <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
 </form>"""
 
@@ -632,6 +874,8 @@ def render_review(
     view: str,
     query: str,
     channel: str,
+    deadline: str,
+    today: str,
     index: int,
     total: int,
     upcoming: list[Any],
@@ -649,22 +893,31 @@ def render_review(
     total_trashed: int,
     message: str = "",
     undo_id: str = "",
+    focus_count: int = 0,
+    focus_due_count: int = 0,
+    similar_count: int = 0,
     error: str = "",
     paused: bool = False,
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
-    base_active = _review_query(token, view="active", query=query, channel=channel)
-    base_archive = _review_query(token, view="archive", query=query, channel=channel)
-    base_trash = _review_query(token, view="trash", query=query, channel=channel)
+    base_active = _review_query(token, view="active", query=query, channel=channel, deadline=deadline)
+    base_archive = _review_query(token, view="archive", query=query, channel=channel, deadline=deadline)
+    base_trash = _review_query(token, view="trash", query=query, channel=channel, deadline=deadline)
+    base_focus = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline)
+    base_similar = _review_query(token, view="similar", query=query, channel=channel, deadline=deadline)
+    focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
+    focus_class = "btn primary" if focus_due_count else "btn"
     tabs = (
         f'<a class="btn" href="{_e(base_active)}">Active</a> '
         f'<a class="btn" href="{_e(base_archive)}">Archive ({total_archived})</a> '
+        f'<a class="{focus_class}" href="{_e(base_focus)}">{_e(focus_label)}</a> '
+        f'<a class="btn" href="{_e(base_similar)}">Similar hidden ({similar_count})</a> '
         f'<a class="btn" href="{_e(base_trash)}">Trash ({total_trashed})</a>'
     )
     undo_control = (
         _action_form(
-            int(undo_id), token, "active", query, channel,
-            action="undo_trash", label="Undo trash", button_id="act-undo",
+            int(undo_id), token, "active", query, channel, deadline,
+            action="undo_trash", label="Undo trash (u)", button_id="act-undo",
         )
         if undo_id.isdigit() else ""
     )
@@ -673,19 +926,36 @@ def render_review(
   {_token_input(token)}
   <input type="hidden" name="view" value="{_e(view)}">
   <input type="search" name="q" value="{_e(query)}" placeholder="channel, rule, deadline, today, or YYYY-MM-DD…">
+  <label for="deadline-filter">Deadline</label>
+  <input id="deadline-filter" type="date" name="deadline" value="{_e(deadline)}" aria-label="Filter by deadline date">
   <select name="channel">
     <option value="">all channels</option>
     {''.join(f'<option value="{_e(c)}"{" selected" if c == channel else ""}>{_e(c)}</option>' for c in channels)}
   </select>
   <button class="primary" type="submit">Filter queue</button>
+  <a class="btn" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today))}">Today</a>
+  <a class="btn" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=(date.fromisoformat(today) + timedelta(days=1)).isoformat()))}">Tomorrow</a>
+  <a class="btn" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=(date.fromisoformat(today) + timedelta(days=2)).isoformat()))}">After Tomorrow</a>
+  <a class="btn" href="{_e(_review_query(token, view=view))}">Clear filters</a>
+</form>
+"""
+    overdue_cleanup = "" if view != "active" else f"""
+<form class="search" method="post" action="/cleanup/overdue">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="active">
+  <label for="overdue-weeks">Deadline passed by at least</label>
+  <input id="overdue-weeks" type="number" name="weeks" value="2" min="1" max="520" required style="width:5em">
+  <span>weeks</span>
+  <button class="danger" type="submit">Move overdue jobs to Trash</button>
+  <span class="sub">Applies to all active jobs, regardless of the current search filters.</span>
 </form>
 """
 
     if paused:
-        resume = _review_query(token, view=view, query=query, channel=channel)
+        resume = _review_query(token, view=view, query=query, channel=channel, deadline=deadline)
         note = message or "Review paused (q)."
         body = (
-            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}'
+            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}{overdue_cleanup}'
             f'<div class="empty"><p>{_e(note)}</p>'
             f'<p>{undo_control}<a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
         )
@@ -695,12 +965,16 @@ def render_review(
         empty = (
             "Archive is empty — press Archive + open next (z) on a post in the active queue."
             if view == "archive"
+            else "Focus is clear. Add a job with Focus (f), or set a reminder from a job card."
+            if view == "focus"
+            else "No similar hidden posts in this filtered list."
+            if view == "similar"
             else "Trash is empty — deleted jobs will be kept here so you can restore them."
             if view == "trash"
             else "Nothing to review — run <code>python main.py --once</code>, or open Archive."
         )
         body = (
-            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}'
+            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}{overdue_cleanup}'
             f'<div class="empty">{empty}{undo_control}</div>'
         )
         return _layout("JobSaver review", body, token=token, counts=counts)
@@ -712,6 +986,19 @@ def render_review(
         notice = f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
     if undo_control:
         notice += f'<div class="card">{undo_control}</div>'
+    similar_info = ""
+    if view == "similar":
+        similar_info = (
+            '<div class="card"><strong>Hidden similar posts</strong><p class="sub">'
+            'Posts are grouped when their text is over 80% similar. Deadline dates and links are ignored. '
+            'A standalone post can also match a copy inside a long multi-job digest; standalone posts are kept first. '
+            'Use “Keep separate in Active” if two similar posts are actually different jobs.</p></div>'
+        )
+    elif view == "active" and similar_count:
+        similar_info = (
+            f'<p class="sub">{similar_count} similar post(s) are hidden from Active. '
+            'Open Similar hidden above to inspect them.</p>'
+        )
 
     row_id = _value(row, "id")
     link = _link(row)
@@ -719,7 +1006,14 @@ def render_review(
     archived = view == "archive"
     trashed = view == "trash"
     archive_action = "restore_open" if archived else "archive_open"
-    archive_label = "Restore + open next (z)" if archived else "Archive + open next (z)"
+    similar_ids = list(_value(row, "_similar_ids", []) or [])
+    has_similars = len(similar_ids) > 1
+    archive_label = (
+        "Restore this post only" if archived and has_similars
+        else "Restore + open next (z)" if archived
+        else "Archive this post only" if has_similars
+        else "Archive + open next (z)"
+    )
     open_href = deep or link or "#"
     web_btn = (
         f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
@@ -727,7 +1021,7 @@ def render_review(
         else ""
     )
     previous_href = (
-        _review_query(token, view=view, query=query, channel=channel, row_id=previous_id)
+        _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=previous_id)
         if previous_id is not None
         else "#"
     )
@@ -738,29 +1032,76 @@ def render_review(
     )
     if trashed:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, action="restore_trash_open", label="Restore + open next", button_id="act-x")
-            + _action_form(row_id, token, view, query, channel, action="restore_trash", label="Restore", button_id="act-d")
+            _action_form(row_id, token, view, query, channel, deadline, action="restore_trash_open", label="Restore + open next", button_id="act-x")
+            + _action_form(row_id, token, view, query, channel, deadline, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d")
         )
         archive_control = ""
     else:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
-            + _action_form(row_id, token, view, query, channel, action="delete", label="Trash (d)", button_id="act-d", kind="danger danger-actions")
+            _action_form(row_id, token, view, query, channel, deadline, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
+            + _action_form(row_id, token, view, query, channel, deadline, action="delete", label="Trash this post only" if has_similars else "Trash (d)", button_id="act-d", kind="danger danger-actions")
         )
-        archive_control = _action_form(row_id, token, view, query, channel, action=archive_action, label=archive_label, button_id="act-z")
+        archive_control = _action_form(row_id, token, view, query, channel, deadline, action=archive_action, label=archive_label, button_id="act-z")
+    focused = bool(_value(row, "focus_at", None))
+    focus_control = "" if trashed else _action_form(
+        row_id, token, view, query, channel, deadline, action="toggle_focus",
+        label="Remove from Focus (f)" if focused else "Add to Focus (f)",
+        button_id="act-focus",
+    )
+    similarity_control = ""
+    if view == "similar":
+        similarity_control = _action_form(
+            row_id, token, view, query, channel, deadline,
+            action="keep_separate", label="Keep separate in Active", button_id="act-separate",
+        )
+    elif _value(row, "similarity_exempt"):
+        similarity_control = _action_form(
+            row_id, token, view, query, channel, deadline,
+            action="group_similar", label="Group similar posts again", button_id="act-separate",
+        )
+
+    group_controls = ""
+    if has_similars:
+        if trashed:
+            group_controls = _action_form(
+                row_id, token, view, query, channel, deadline,
+                action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
+                button_id="act-restore-similar",
+            )
+        else:
+            group_controls = _action_form(
+                row_id, token, view, query, channel, deadline,
+                action="trash_similar", label=f"Trash all similar ({len(similar_ids)})",
+                button_id="act-trash-similar", kind="danger",
+            )
+            if archived:
+                group_controls += _action_form(
+                    row_id, token, view, query, channel, deadline,
+                    action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
+                    button_id="act-restore-similar",
+                )
+            else:
+                group_controls += _action_form(
+                    row_id, token, view, query, channel, deadline,
+                    action="archive_similar", label=f"Archive all similar ({len(similar_ids)})",
+                    button_id="act-archive-similar",
+                )
 
     actions = f"""
 <div class="row">
   <a class="btn primary" id="act-open" href="{_e(open_href)}">Open (o / Enter)</a>
   {web_btn}
-  {_action_form(row_id, token, view, query, channel, action="next_open", label="Skip + open next (n)", button_id="act-n")}
+  {_action_form(row_id, token, view, query, channel, deadline, action="next_open", label="Skip + open next (n)", button_id="act-n")}
   {previous_button}
-  {_action_form(row_id, token, view, query, channel, action="next", label="Next (+)", button_id="act-gt")}
+  {_action_form(row_id, token, view, query, channel, deadline, action="next", label="Next (+)", button_id="act-gt")}
   {delete_controls}
   {archive_control}
+  {group_controls}
+  {focus_control}
+  {similarity_control}
   <button type="button" id="act-s">Show text (s)</button>
   <button type="button" id="act-p">Paste a post (p)</button>
-  <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, done=True))}">Quit (q)</a>
+  <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, done=True))}">Quit (q)</a>
 </div>
 <p class="hint">
   Same walk as <code>--review --null-first</code>: posts with no deadline first
@@ -807,7 +1148,7 @@ def render_review(
         for item in upcoming[:8]:
             item_id = _value(item, "id")
             href = _review_query(
-                token, view=view, query=query, channel=channel, row_id=item_id
+                token, view=view, query=query, channel=channel, deadline=deadline, row_id=item_id
             )
             items.append(
                 f'<li><a href="{_e(href)}">{_e(_value(item, "chat_title"))}</a>'
@@ -827,15 +1168,89 @@ def render_review(
 
     posted = _day(_value(row, "message_date")) or "unknown"
     deadline_value = str(_value(row, "deadline", "") or "")[:10]
+    reminder_value = str(_value(row, "remind_on", "") or "")[:10]
+    reminder_display = _e(reminder_value) if reminder_value else "none"
     score_value = _value(row, "match_score")
     score_display = _score_cell(score_value) + (" / 1.00" if score_value is not None else "")
+    similar_meta = ""
+    if _value(row, "_similar_to_id"):
+        primary_view = "active" if view == "similar" else view
+        primary_href = _review_query(
+            token, view=primary_view, query=query, channel=channel,
+            deadline=deadline, row_id=_value(row, "_similar_to_id"),
+        )
+        similar_meta = (
+            '<dt>similar to</dt><dd>'
+            f'<a href="{_e(primary_href)}">{_e(_value(row, "_similar_to_title"))}</a>'
+            f' · {_e(_value(row, "_similarity_pct"))}% content overlap</dd>'
+        )
+    elif _value(row, "_similar_count"):
+        group_ids = list(_value(row, "_similar_ids", []) or [])
+        first_alternative = group_ids[1] if len(group_ids) > 1 else None
+        similar_href = _review_query(
+            token,
+            view="similar" if view == "active" else view,
+            query=query, channel=channel, deadline=deadline,
+            row_id=first_alternative,
+        )
+        similar_meta = (
+            '<dt>similar hidden</dt><dd>'
+            f'<a href="{_e(similar_href)}">{_e(_value(row, "_similar_count"))} other post(s) to inspect</a></dd>'
+        )
+    similar_next = ""
+    similar_previous = ""
+    similar_ids = list(_value(row, "_similar_ids", []) or [])
+    if len(similar_ids) > 1:
+        current_index = next(
+            (position for position, item_id in enumerate(similar_ids) if str(item_id) == str(row_id)),
+            0,
+        )
+        next_index = (current_index + 1) % len(similar_ids)
+        next_id = similar_ids[next_index]
+        next_view = (
+            ("active" if next_index == 0 else "similar")
+            if view in {"active", "similar"} else view
+        )
+        next_href = _review_query(
+            token, view=next_view, query=query, channel=channel,
+            deadline=deadline, row_id=next_id,
+        )
+        previous_index = (current_index - 1) % len(similar_ids)
+        previous_id = similar_ids[previous_index]
+        previous_view = (
+            ("active" if previous_index == 0 else "similar")
+            if view in {"active", "similar"} else view
+        )
+        previous_href = _review_query(
+            token, view=previous_view, query=query, channel=channel,
+            deadline=deadline, row_id=previous_id,
+        )
+        current_number = current_index + 1
+        similar_previous = (
+            f'<a class="btn similar-prev" href="{_e(previous_href)}" '
+            f'title="Open the previous similar job">← Previous similar</a>'
+        )
+        similar_next = (
+            f'<a class="btn similar-next" href="{_e(next_href)}" '
+            f'title="Open the next similar job">Next similar → '
+            f'{current_number}/{len(similar_ids)}</a>'
+        )
     deadline_editor = "" if trashed else f"""
   <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:12px">
-    {_hidden_filters(token, view, query, channel)}
+    {_hidden_filters(token, view, query, channel, deadline)}
     <label for="deadline-edit">Edit deadline</label>
     <input id="deadline-edit" type="date" name="deadline" value="{_e(deadline_value)}">
     <button name="action" value="set_deadline">Save deadline</button>
     <span class="sub">Leave blank and save to clear it.</span>
+  </form>
+"""
+    reminder_editor = "" if trashed else f"""
+  <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:8px">
+    {_hidden_filters(token, view, query, channel, deadline)}
+    <label for="remind-on">Remind me by</label>
+    <input id="remind-on" type="date" name="remind_on" value="{_e(reminder_value)}">
+    <button name="action" value="set_reminder">Save reminder</button>
+    <span class="sub">Saving a date also adds this job to Focus.</span>
   </form>
 """
     trashed_at = (
@@ -844,10 +1259,12 @@ def render_review(
         else ""
     )
     job_items = []
+    sidebar_view = "active" if view == "similar" else view
+    sidebar_current_id = _value(row, "_similar_to_id") or row_id
     for item in jobs:
         item_id = _value(item, "id")
-        href = _review_query(token, view=view, query=query, channel=channel, row_id=item_id)
-        current = " current" if str(item_id) == str(row_id) else ""
+        href = _review_query(token, view=sidebar_view, query=query, channel=channel, deadline=deadline, row_id=item_id)
+        current = " current" if str(item_id) == str(sidebar_current_id) else ""
         title = _value(item, "matched") or _value(item, "chat_title") or f"Job {item_id}"
         job_items.append(
             f'<li class="{current.strip()}"><a href="{_e(href)}">{_e(title)}</a>'
@@ -866,22 +1283,29 @@ def render_review(
   <span class="muted">[{index}/{total}] · id={_e(row_id)}</span>
 </div>
 {search}
+{overdue_cleanup}
+{similar_info}
 {notice}
 <div class="card">
   <div class="row">
     <span class="channel">{_e(_value(row, "chat_title"))}</span>
     {_badges(entry)}
+    {similar_previous}
+    {similar_next}
   </div>
   <dl class="meta" style="margin-top:12px">
     <dt>matched rules</dt><dd>{_e(_value(row, "matched"))}</dd>
     <dt>match score</dt><dd>{score_display} <span class="sub">profile fit, not hiring odds</span></dd>
     <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
+    <dt>remind by</dt><dd>{reminder_display}</dd>
+    {similar_meta}
     <dt>posted</dt><dd>{_e(posted)}</dd>
     {trashed_at}
     <dt>telegram</dt><dd>{f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>' if link else '(no stored link)'}</dd>
     <dt>row id</dt><dd><code>{_e(row_id)}</code> · message #{_e(_value(row, "message_id"))}</dd>
   </dl>
   {deadline_editor}
+  {reminder_editor}
   <div style="margin-top:14px">{actions}</div>
   {show_block}
 </div>
@@ -892,19 +1316,20 @@ def render_review(
   <p class="muted" style="margin:6px 0 10px">
     Telegram is usually only the teaser. Open (o), copy the listing, paste it
     here. Choose the note status and application date below. Note only never
-    includes a cover letter; adding one is a separate explicit action.
+    includes a cover letter; adding one is a separate explicit action. AI work
+    opens its progress in a new tab, so you can keep reviewing jobs here.
   </p>
   <form method="post" action="/job/{_e(row_id)}/run">
-    {_hidden_filters(token, view, query, channel)}
+    {_hidden_filters(token, view, query, channel, deadline)}
     <textarea id="posting-input" name="posting" placeholder="paste the full posting here">{_e(posting)}</textarea>
     {note_status_controls}
     <div class="row" style="margin-top:10px">
-      <button class="primary" id="act-a" name="action" value="tailor">Apply — CV + letter (a)</button>
-      <button id="act-l" name="action" value="letter">Letter only (l)</button>
-      <button id="act-j" name="action" value="note">Note only (j)</button>
-      <button name="action" value="check_existing">Check documented (read-only)</button>
-      <button name="action" value="note_applied">Note as applied + include cover letter</button>
-      <button name="action" value="note_update">Update existing note (no letter)</button>
+      <button class="primary" id="act-a" name="action" value="tailor" formtarget="_blank">Apply — CV + letter (a)</button>
+      <button id="act-l" name="action" value="letter" formtarget="_blank">Letter only (l)</button>
+      <button id="act-j" name="action" value="note" formtarget="_blank">Note only (j)</button>
+      <button name="action" value="check_existing" formtarget="_blank">Check documented (read-only)</button>
+      <button name="action" value="note_applied" formtarget="_blank">Note as applied + include cover letter</button>
+      <button name="action" value="note_update" formtarget="_blank">Update existing note (no letter)</button>
     </div>
   </form>
 </div>
@@ -955,7 +1380,11 @@ def render_analysis(
               {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
               <button class="primary" type="submit">Add / restore to active review</button></form>'''
         elif saved_id and not saved_deleted:
-            local_action = f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+            local_action = (
+                '<span class="muted">Hidden from active jobs by the current rules</span> '
+                if row.get("_saved_rules_hidden")
+                else f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+            )
             if result != "INCLUDE":
                 local_action += f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="trash">
@@ -964,7 +1393,7 @@ def render_analysis(
             local_action = (
                 f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="undo_trash">
-                  <button type="submit">Undo trash</button></form>'''
+                  <button id="act-undo" type="submit">Undo trash (u)</button></form>'''
                 if undo_id == int(row["id"])
                 else '<span class="muted">Already in Trash</span>'
             )
@@ -1045,14 +1474,19 @@ def render_analysis(
 
 def render_run(
     run: Mapping[str, Any], *, token: str, row_id: Any,
-    view: str = "active", query: str = "", channel: str = "",
+    view: str = "active", query: str = "", channel: str = "", deadline: str = "",
 ) -> bytes:
     status = run["status"]
     lines = "\n".join(run["lines"][-400:])
     elapsed = run.get("seconds")
-    if status == "running":
+    if status in {"running", "queued", "awaiting_approval"}:
         refresh = '<meta http-equiv="refresh" content="2">'
-        heading = f"Running {_e(run['kind'])}… ({elapsed:.0f}s)" if elapsed else f"Running {_e(run['kind'])}…"
+        if status == "running":
+            heading = f"Running {_e(run['kind'])}… ({elapsed:.0f}s)" if elapsed else f"Running {_e(run['kind'])}…"
+        elif status == "queued":
+            heading = f"Queued {_e(run['kind'])} · position {int(run.get('queue_position') or 2)}"
+        else:
+            heading = f"Ready for approval · {_e(run['kind'])}"
         result = ""
     else:
         refresh = ""
@@ -1067,13 +1501,58 @@ def render_run(
         )
 
     back = (
-        _review_query(token, view=view, query=query, channel=channel, row_id=row_id)
-        if row_id else _review_query(token, view=view, query=query, channel=channel)
+        _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id)
+        if row_id else _review_query(token, view=view, query=query, channel=channel, deadline=deadline)
     )
+    approval = ""
+    cancel = ""
+    queue_notice = (
+        '<div class="card">This task is waiting for an earlier approved task to finish. '
+        'It has not started and has not changed any files.</div>'
+        if status == "queued" else ""
+    )
+    if status == "awaiting_approval":
+        affected = list(run.get("affected_files") or [])
+        overwrite_warning = ""
+        preserve_check = ""
+        if affected:
+            files = "".join(f"<li><code>{_e(item)}</code></li>" for item in affected)
+            overwrite_warning = (
+                '<div class="card" style="border-color:#8a6b2e;color:#f2d58a">'
+                '<strong>Current tailored files may be replaced</strong>'
+                '<p>Copy or use any version you still need before continuing:</p>'
+                f'<ul>{files}</ul></div>'
+            )
+            preserve_check = (
+                '<label class="row" style="margin:12px 0">'
+                '<input type="checkbox" name="preserve_existing" value="1" required>'
+                ' I have copied or already used the current files I need to keep.'
+                '</label>'
+            )
+        approval = f"""
+<div class="card">
+  <p>This task is waiting. It will not change any files until you approve it.</p>
+  {overwrite_warning}
+  <form method="post" action="/run/{_e(run['id'])}/approve">
+    {_token_input(token)}
+    {preserve_check}
+    <button class="primary" type="submit">Approve and start</button>
+  </form>
+</div>
+"""
+    if status in {"queued", "awaiting_approval"}:
+        cancel = f'''<form method="post" action="/run/{_e(run["id"])}/cancel" style="margin-top:10px">
+  {_token_input(token)}<button class="danger" type="submit">Cancel this queued task</button></form>'''
+    elif status == "cancelled":
+        result = '<div class="card">This queued task was cancelled. No agent files were changed.</div>'
+
     body = f"""
 {refresh}
 <p class="muted"><a href="{back}">← back to the review</a></p>
 <h2 style="font-size:16px;margin:8px 0 12px">{heading}</h2>
+{queue_notice}
+{approval}
+{cancel}
 {result}
 <pre class="log">{_e(lines) or '(no output yet)'}</pre>
 <div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
@@ -1103,6 +1582,7 @@ class _Run:
         self.view = "active"
         self.query = ""
         self.channel = ""
+        self.deadline = ""
         self.status = "running"
         self.started = time.monotonic()
         self.lines: list[str] = []
@@ -1110,6 +1590,8 @@ class _Run:
         self.changed: list[str] = []
         self.ok = False
         self.error = ""
+        self.task: dict[str, Any] | None = None
+        self.queue_position = 0
         self.lock = threading.Lock()
 
     def add(self, text: str) -> None:
@@ -1125,14 +1607,25 @@ class _Run:
                 "view": self.view,
                 "query": self.query,
                 "channel": self.channel,
+                "deadline": self.deadline,
                 "status": self.status,
                 "lines": list(self.lines),
                 "summary": self.summary,
                 "changed": list(self.changed),
                 "ok": self.ok,
                 "error": self.error,
+                "queue_position": self.queue_position,
                 "seconds": time.monotonic() - self.started,
             }
+
+
+def _tailoring_outputs(action: str) -> list[Path]:
+    """Master files an approved tailoring action may replace."""
+    if action == "letter":
+        return [pipeline.LETTER]
+    if action == "tailor":
+        return [pipeline.LETTER, pipeline.CV_TEX, pipeline.CV_PDF]
+    return []
 
 
 AGENT_LOCK = threading.Lock()
@@ -1425,6 +1918,7 @@ def _run_agent_locked(
             if note_success and status == "applied" and row is not None:
                 with Store(config.database) as store:
                     store.archive_saved(row["chat_id"], row["message_id"], archived=True)
+                    store.clear_focus(row["chat_id"], row["message_id"])
                 pipeline.safe_print("  archived: applied jobs are removed from the active review list")
 
         operation_ok = note_success if is_note_action else outcome.ok
@@ -1468,6 +1962,8 @@ class ReviewServer(ThreadingHTTPServer):
         self.config = config
         self.token = token
         self.runs: dict[str, _Run] = {}
+        self.write_queue: list[str] = []
+        self.active_write_run: str | None = None
         self.last_postings: dict[int, str] = {}
         self.runs_lock = threading.Lock()
         self.analysis_lock = threading.Lock()
@@ -1475,6 +1971,39 @@ class ReviewServer(ThreadingHTTPServer):
         self.telegram_texts: dict[int, str] = {}
         self.telegram_text_status: dict[int, str] = {}
         self.telegram_text_lock = threading.Lock()
+
+
+def _promote_write_queue_locked(server: ReviewServer) -> None:
+    """Make only the first waiting write task eligible for approval."""
+    if server.active_write_run:
+        for position, run_id in enumerate(server.write_queue, 1):
+            run = server.runs.get(run_id)
+            if run is not None:
+                run.queue_position = position + 1
+                run.status = "queued"
+        return
+    for position, run_id in enumerate(server.write_queue, 1):
+        run = server.runs.get(run_id)
+        if run is None:
+            continue
+        run.queue_position = position
+        run.status = "awaiting_approval" if position == 1 else "queued"
+
+
+def _run_queued_agent(
+    server: ReviewServer, config: AppConfig, run: _Run, task: Mapping[str, Any]
+) -> None:
+    try:
+        _run_agent(
+            config, run, task.get("row"), str(task.get("posting") or ""),
+            str(task.get("action") or ""), str(task.get("status") or ""),
+            str(task.get("applied_date") or ""),
+        )
+    finally:
+        with server.runs_lock:
+            if server.active_write_run == run.id:
+                server.active_write_run = None
+            _promote_write_queue_locked(server)
 
 
 class ReviewHandler(BaseHTTPRequestHandler):
@@ -1587,6 +2116,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._save_score_threshold(form, token)
             elif method == "POST" and path == "/analysis/rescan/action":
                 self._rescan_analysis(form, token)
+            elif method == "POST" and path == "/cleanup/overdue":
+                self._cleanup_overdue(form, token)
             elif method == "POST" and path.startswith("/analysis/item/") and path.endswith("/action"):
                 self._analysis_item_action(path, form, token)
             elif method == "GET" and path.startswith("/job/") and path.endswith("/text"):
@@ -1603,6 +2134,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._start_fetch(token)
             elif method == "GET" and path.startswith("/run/"):
                 self._show_run(path, token)
+            elif method == "POST" and path.startswith("/run/") and path.endswith("/approve"):
+                self._approve_queued_run(path, form, token)
+            elif method == "POST" and path.startswith("/run/") and path.endswith("/cancel"):
+                self._cancel_queued_run(path, token)
             else:
                 self._error_page(404, "No such page.", token)
         except ConnectionError:
@@ -1613,13 +2148,147 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _channels(self, rows: list[Any]) -> list[str]:
         return sorted({str(_value(row, "chat_title")) for row in rows if _value(row, "chat_title")})
 
-    def _queue(self, view: str, query: str, channel: str) -> tuple[list[Any], int, int, int]:
+    def _queue_agent_run(
+        self, run: _Run, row: Mapping[str, Any] | None, posting: str,
+        action: str, status: str = "", applied_date: str = "",
+    ) -> None:
+        run.task = {
+            "row": dict(row) if row is not None else None,
+            "posting": posting,
+            "action": action,
+            "status": status,
+            "applied_date": applied_date,
+        }
+        with self.server.runs_lock:
+            self.server.runs[run.id] = run
+            self.server.write_queue.append(run.id)
+            _promote_write_queue_locked(self.server)
+
+    def _approve_queued_run(self, path: str, form: Mapping[str, str], token: str) -> None:
+        run_id = path[len("/run/") : -len("/approve")]
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+            task = run.task if run is not None else None
+        if run is None or task is None:
+            self._error_page(404, "That queued task is no longer available.", token)
+            return
+        action = str(task.get("action") or "")
+        affected = _tailoring_outputs(action)
+        existing = [pipeline.rel(item) for item in affected if item.is_file()]
+        if existing and form.get("preserve_existing") != "1":
+            self._error_page(400, "Confirm that you have saved or used the current tailored files before replacing them.", token)
+            return
+        with self.server.runs_lock:
+            if (
+                self.server.active_write_run is not None
+                or run_id not in self.server.write_queue
+                or run.status != "awaiting_approval"
+                or self.server.write_queue[0] != run_id
+            ):
+                self._error_page(409, "This task is not currently ready for approval.", token)
+                return
+            self.server.write_queue.remove(run_id)
+            self.server.active_write_run = run_id
+            run.started = time.monotonic()
+            run.status = "running"
+            _promote_write_queue_locked(self.server)
+        threading.Thread(
+            target=_run_queued_agent,
+            args=(self.server, self.server.config, run, task),
+            daemon=True,
+            name=f"jobsaver-queued-{action}",
+        ).start()
+        self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
+
+    def _cancel_queued_run(self, path: str, token: str) -> None:
+        run_id = path[len("/run/") : -len("/cancel")]
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+            if run is None:
+                self._error_page(404, "That queued task is no longer available.", token)
+                return
+            if run_id not in self.server.write_queue:
+                self._error_page(409, "A task that has started cannot be cancelled from this page.", token)
+                return
+            self.server.write_queue.remove(run_id)
+            run.status = "cancelled"
+            _promote_write_queue_locked(self.server)
+        self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
+
+    def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:
+        try:
+            weeks = int(form.get("weeks", "2"))
+        except ValueError:
+            self._error_page(400, "Enter a whole number of weeks (1–520).", token)
+            return
+        if not 1 <= weeks <= 520:
+            self._error_page(400, "Choose a duration between 1 and 520 weeks.", token)
+            return
+        today = datetime.now(self.server.config.scan.tz).date()
+        cutoff = (today - timedelta(weeks=weeks)).isoformat()
         with self._store() as store:
-            rows = list(store.trash_jobs() if view == "trash" else store.review_jobs(null_first=True, archived=(view == "archive")))
+            moved = store.trash_overdue(cutoff)
+        message = (
+            f"Moved {moved} overdue job{'s' if moved != 1 else ''} to Trash "
+            f"(deadline at least {weeks} weeks ago; through {cutoff})."
+        )
+        destination = _review_query(token, view="active")
+        self._redirect(destination + "&" + urlencode({"msg": message}))
+
+    def _queue(
+        self, view: str, query: str, channel: str, deadline: str = "",
+        selected_id: str = "",
+    ) -> tuple[list[Any], int, int, int, int]:
+        with self._store() as store:
+            active_rows = list(store.review_jobs(null_first=True, archived=False))
+            if view == "trash":
+                rows = list(store.trash_jobs())
+            elif view == "focus":
+                rows = list(store.focus_jobs())
+            elif view == "archive":
+                rows = list(store.review_jobs(null_first=True, archived=True))
+            else:
+                rows = active_rows
             total_saved = store.count_saved()
             total_archived = store.count_archived()
             total_trashed = store.count_trashed()
-        return _filter_rows(rows, query=query, channel=channel), total_saved, total_archived, total_trashed
+        if view in {"active", "similar"}:
+            filtered = _filter_rows(rows, query=query, channel=channel, deadline=deadline)
+            groups = _similarity_groups(filtered)
+            representatives: list[dict[str, Any]] = []
+            duplicates: list[dict[str, Any]] = []
+            for group in groups:
+                primary = next((item for item in group if not item.get("_similar_to_id")), group[0])
+                group_ids = [_value(primary, "id")] + [
+                    _value(item, "id") for item in group if item is not primary
+                ]
+                for item in group:
+                    item["_similar_ids"] = group_ids
+                    item["_similar_count"] = len(group_ids) - 1
+                representatives.append(primary)
+                duplicates.extend(item for item in group if item is not primary)
+            rows = duplicates if view == "similar" else representatives
+            similar_count = len(duplicates)
+        else:
+            filtered = _filter_rows(rows, query=query, channel=channel, deadline=deadline)
+            groups = _similarity_groups(filtered)
+            representatives = []
+            for group in groups:
+                primary = next((item for item in group if not item.get("_similar_to_id")), group[0])
+                group_ids = [_value(primary, "id")] + [
+                    _value(item, "id") for item in group if item is not primary
+                ]
+                selected = None
+                for item in group:
+                    item["_similar_ids"] = group_ids
+                    item["_similar_count"] = len(group_ids) - 1
+                    if str(_value(item, "id")) == str(selected_id):
+                        selected = item
+                representatives.append(selected or primary)
+            rows = representatives
+            active_filtered = _filter_rows(active_rows, query=query, channel=channel, deadline=deadline)
+            similar_count = sum(len(group) - 1 for group in _similarity_groups(active_filtered))
+        return rows, total_saved, total_archived, total_trashed, similar_count
 
     def _pick(self, rows: list[Any], wanted: str) -> tuple[Optional[Any], int]:
         if not rows:
@@ -1642,13 +2311,22 @@ class ReviewHandler(BaseHTTPRequestHandler):
         view: str,
         query: str,
         channel: str,
+        deadline: str,
         wanted_id: str,
         auto_open: bool,
         message: str = "",
         undo_id: str = "",
         paused: bool = False,
     ) -> None:
-        rows, total_saved, total_archived, total_trashed = self._queue(view, query, channel)
+        rows, total_saved, total_archived, total_trashed, similar_count = self._queue(
+            view, query, channel, deadline, selected_id=wanted_id
+        )
+        sidebar_view = "active" if view == "similar" else view
+        sidebar_rows, *_ = self._queue(sidebar_view, query, channel, deadline)
+        today = datetime.now(self.server.config.scan.tz).date().isoformat()
+        with self._store() as store:
+            focus_count = store.count_focus()
+            focus_due_count = store.count_focus_due(today)
         row, index = (None, 0) if paused else self._pick(rows, wanted_id)
         entry: Mapping[str, Any] = {}
         posting = ""
@@ -1676,21 +2354,26 @@ class ReviewHandler(BaseHTTPRequestHandler):
             view=view,
             query=query,
             channel=channel,
+            deadline=deadline,
+            today=today,
             index=index,
             total=len(rows),
             upcoming=upcoming,
             previous_id=previous_id,
-            jobs=rows,
+            jobs=sidebar_rows,
             entry=entry,
             posting=posting,
             telegram_text=telegram_text,
             telegram_text_status=telegram_text_status,
             telegram_text_url=telegram_text_url,
             auto_open=auto_open,
-            channels=self._channels(rows),
+            channels=self._channels(sidebar_rows),
             total_saved=total_saved,
             total_archived=total_archived,
             total_trashed=total_trashed,
+            focus_count=focus_count,
+            focus_due_count=focus_due_count,
+            similar_count=similar_count,
             message=message,
             undo_id=undo_id,
             paused=paused,
@@ -1732,12 +2415,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         )
 
     def _review(self, params: Mapping[str, str], token: str) -> None:
-        view = params.get("view") if params.get("view") in {"archive", "trash"} else "active"
+        view = params.get("view") if params.get("view") in {"archive", "trash", "focus", "similar"} else "active"
         self._review_page(
             token,
             view=view,
             query=params.get("q", ""),
             channel=params.get("channel", ""),
+            deadline=params.get("deadline", ""),
             wanted_id=params.get("id", ""),
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
@@ -1770,6 +2454,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 item["_saved_deleted"] = bool(saved["deleted_at"]) if saved else False
                 item["_saved_archived"] = bool(saved["archived_at"]) if saved else False
                 item["_saved_score_hidden"] = bool(saved["score_hidden"]) if saved else False
+                item["_saved_rules_hidden"] = bool(saved["rules_hidden"]) if saved else False
                 rows.append(item)
         today = datetime.now(self.server.config.scan.tz).date()
         self._send(200, render_analysis(
@@ -1927,6 +2612,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             view=view,
             query=params.get("q", ""),
             channel=params.get("channel", ""),
+            deadline=params.get("deadline", ""),
             wanted_id=str(_value(row, "id")),
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
@@ -1938,11 +2624,28 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._error_page(404, "That saved post no longer exists.", token)
             return
-        view = form.get("view") if form.get("view") in {"archive", "trash"} else "active"
+        view = form.get("view") if form.get("view") in {"archive", "trash", "focus", "similar"} else "active"
         query = form.get("q", "")
         channel = form.get("channel", "")
+        deadline = form.get("filter_deadline", "")
         action = form.get("action", "")
         current_id = int(row["id"])
+        if action in {"keep_separate", "group_similar"}:
+            keep_separate = action == "keep_separate"
+            with self._store() as store:
+                store.set_similarity_exempt(
+                    row["chat_id"], row["message_id"], keep_separate
+                )
+            destination = _review_query(
+                token, view="active", query=query, channel=channel,
+                deadline=deadline, row_id=current_id,
+            )
+            msg = (
+                "This post will stay separate from similar groups."
+                if keep_separate else "Automatic similar-post grouping is back on."
+            )
+            self._redirect(destination + "&" + urlencode({"msg": msg}))
+            return
         if action == "set_deadline":
             raw_deadline = form.get("deadline", "").strip()
             if raw_deadline:
@@ -1956,7 +2659,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     row["chat_id"], row["message_id"], raw_deadline or None
                 )
             destination = _review_query(
-                token, view=view, query=query, channel=channel, row_id=current_id
+                token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id
             )
             self._redirect(
                 destination
@@ -1964,30 +2667,89 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 + urlencode({"msg": "Deadline updated. The review order is refreshed."})
             )
             return
+        if action == "set_reminder":
+            raw_reminder = form.get("remind_on", "").strip()
+            if raw_reminder:
+                try:
+                    raw_reminder = date.fromisoformat(raw_reminder).isoformat()
+                except ValueError:
+                    self._error_page(400, "Enter a valid reminder date.", token)
+                    return
+            with self._store() as store:
+                store.set_focus_reminder(row["chat_id"], row["message_id"], raw_reminder or None)
+            msg = "Reminder updated." if raw_reminder else "Reminder cleared."
+            self._redirect(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": msg}))
+            return
+        if action == "toggle_focus":
+            currently_focused = bool(row["focus_at"])
+            with self._store() as store:
+                store.set_focus(row["chat_id"], row["message_id"], not currently_focused)
+                remaining = store.focus_jobs() if view == "focus" and currently_focused else []
+            if view == "focus" and currently_focused:
+                target = int(remaining[0]["id"]) if remaining else None
+                destination = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline, row_id=target)
+            else:
+                destination = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id)
+            msg = "Removed from Focus." if currently_focused else "Added to Focus."
+            self._redirect(destination + "&" + urlencode({"msg": msg}))
+            return
         if action == "undo_trash":
             with self._store() as store:
                 restored = store.restore_deleted(row["chat_id"], row["message_id"])
             if not restored:
                 self._error_page(409, "This job is no longer in Trash.", token)
                 return
-            restore_view = "archive" if row["archived_at"] else "active"
+            restore_view = "focus" if row["focus_at"] and not row["archived_at"] else ("archive" if row["archived_at"] else "active")
             self._redirect(
                 _review_query(
                     token, view=restore_view, query=form.get("q", ""),
-                    channel=form.get("channel", ""), row_id=current_id,
+                    channel=form.get("channel", ""), deadline=deadline, row_id=current_id,
                 )
                 + "&"
                 + urlencode({"msg": "Trash undone. Job restored."})
             )
             return
-        rows, _saved, _archived, _trashed = self._queue(view, query, channel)
+        rows, _saved, _archived, _trashed, _similar = self._queue(
+            view, query, channel, deadline, selected_id=str(current_id)
+        )
         following = _next_id(rows, current_id)
+        selected_review_row = next(
+            (item for item in rows if int(_value(item, "id", 0)) == current_id), row
+        )
+        group_ids = list(_value(selected_review_row, "_similar_ids", []) or [current_id])
+        group_rows = [self._row(str(item_id)) for item_id in group_ids]
+        group_rows = [item for item in group_rows if item is not None]
         open_next = action in {"next_open", "delete_open", "archive_open", "restore_open", "restore_trash_open"}
         message = ""
         undo_id = ""
 
         with self._store() as store:
-            if action in {"archive", "archive_open"}:
+            if action == "trash_similar":
+                changed = sum(
+                    store.delete_saved(item["chat_id"], item["message_id"])
+                    for item in group_rows
+                )
+                message = f"Moved {changed} similar post(s) to Trash."
+            elif action == "archive_similar":
+                changed = sum(
+                    store.archive_saved(item["chat_id"], item["message_id"], archived=True)
+                    for item in group_rows
+                )
+                message = f"Archived {changed} similar post(s)."
+            elif action == "restore_similar":
+                if view == "trash":
+                    changed = sum(
+                        store.restore_deleted(item["chat_id"], item["message_id"])
+                        for item in group_rows
+                    )
+                    message = f"Restored {changed} similar post(s) from Trash."
+                else:
+                    changed = sum(
+                        store.archive_saved(item["chat_id"], item["message_id"], archived=False)
+                        for item in group_rows
+                    )
+                    message = f"Restored {changed} similar post(s) from Archive."
+            elif action in {"archive", "archive_open"}:
                 store.archive_saved(row["chat_id"], row["message_id"], archived=True)
                 message = "Archived — it is now in the archive view."
             elif action in {"restore", "restore_open"}:
@@ -2021,6 +2783,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     view=view,
                     query=query,
                     channel=channel,
+                    deadline=deadline,
                     done=True,
                 )
                 + "&"
@@ -2036,6 +2799,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 view=view,
                 query=query,
                 channel=channel,
+                deadline=deadline,
                 row_id=following,
                 open_next=open_next,
             )
@@ -2073,6 +2837,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             run.view = form.get("view", "active")
             run.query = form.get("q", "")
             run.channel = form.get("channel", "")
+            run.deadline = form.get("filter_deadline", "")
             with self.server.runs_lock:
                 self.server.runs[run.id] = run
             threading.Thread(
@@ -2121,6 +2886,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             form.get("view", "active"),
             query=form.get("q", ""),
             channel=form.get("channel", ""),
+            deadline=form.get("filter_deadline", ""),
             status=status,
             applied_date=applied_date,
         )
@@ -2137,18 +2903,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         # Same as CLI p: not tied to the current saved row. Keep id only so
         # "back to the review" returns to the post you were looking at.
         run = _Run(action, form.get("id") or None)
-        run.view = "archive" if form.get("view") == "archive" else "active"
+        run.view = form.get("view") if form.get("view") in {"archive", "focus", "similar"} else "active"
         run.query = form.get("q", "")
         run.channel = form.get("channel", "")
-        with self.server.runs_lock:
-            self.server.runs[run.id] = run
-        thread = threading.Thread(
-            target=_run_agent,
-            args=(self.server.config, run, None, posting, action),
-            daemon=True,
-            name=f"jobsaver-paste-{action}",
-        )
-        thread.start()
+        run.deadline = form.get("filter_deadline", "")
+        self._queue_agent_run(run, None, posting, action)
         self._redirect(f"/run/{run.id}?t={quote(token)}")
 
     def _start_fetch(self, token: str) -> None:
@@ -2178,22 +2937,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
         *,
         query: str = "",
         channel: str = "",
+        deadline: str = "",
         status: str = "",
         applied_date: str = "",
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
-        run.view = "archive" if view == "archive" else "active"
+        run.view = view if view in {"archive", "focus", "similar"} else "active"
         run.query = query
         run.channel = channel
-        with self.server.runs_lock:
-            self.server.runs[run.id] = run
-        thread = threading.Thread(
-            target=_run_agent,
-            args=(self.server.config, run, row, posting, action, status, applied_date),
-            daemon=True,
-            name=f"jobsaver-{action}",
-        )
-        thread.start()
+        run.deadline = deadline
+        self._queue_agent_run(run, row, posting, action, status, applied_date)
         self._redirect(f"/run/{run.id}?t={quote(token)}")
 
     def _show_run(self, path: str, token: str) -> None:
@@ -2203,11 +2956,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if run is None:
             self._error_page(404, "That run is not in this session.", token)
             return
+        snapshot = run.snapshot()
+        if snapshot["status"] == "awaiting_approval" and run.task is not None:
+            action = str(run.task.get("action") or "")
+            snapshot["affected_files"] = [
+                pipeline.rel(item) for item in _tailoring_outputs(action) if item.is_file()
+            ]
         self._send(
             200,
             render_run(
-                run.snapshot(), token=token, row_id=run.row_id, view=run.view,
+                snapshot, token=token, row_id=run.row_id, view=run.view,
                 query=run.query, channel=run.channel,
+                deadline=run.deadline,
             ),
         )
 
