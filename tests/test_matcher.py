@@ -52,7 +52,7 @@ class MatcherTests(unittest.TestCase):
             "Remote python and django internship"
         )
         self.assertTrue(result.matched)
-        self.assertEqual(result.keywords, ("python", "django", "remote"))
+        self.assertEqual(result.keywords, ("!internship", "python", "django", "remote"))
         self.assertEqual(result.excluded_by, "!internship")
 
     def test_only_one_positive_rule_does_not_override_an_exclusion(self):

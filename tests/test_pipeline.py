@@ -32,6 +32,7 @@ ROWS = [
         "chat_id": -1001,
         "chat_title": "Alpha Jobs",
         "message_id": 7,
+        "match_score": 0.9,
         "deadline": "2026-11-20",
         "message_date": "2026-11-16T09:00:00+00:00",
         "link": "https://t.me/alpha/7",
@@ -446,6 +447,7 @@ class WebReviewRenderTests(unittest.TestCase):
         }
         page = web.render_review(
             row=row, token="test", view="active", query="", channel="",
+            deadline="", today="2026-11-25",
             index=1, total=1, upcoming=[], previous_id=None, jobs=[row], entry={},
             posting="", telegram_text="", telegram_text_status="ready",
             telegram_text_url="", auto_open=False, channels=[], total_saved=1,
@@ -651,7 +653,10 @@ class CliDispatchTests(unittest.TestCase):
 
     def dispatch(self, argv):
         with (
-            patch.object(main, "load_config", return_value=object()),
+            patch.object(
+                main, "load_config",
+                return_value=SimpleNamespace(ai_filter=SimpleNamespace(enabled=False)),
+            ),
             patch.object(main, "apply_cli_overrides"),
             patch.object(main, "setup_logging"),
         ):

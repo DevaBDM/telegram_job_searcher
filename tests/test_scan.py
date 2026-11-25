@@ -273,7 +273,11 @@ class ScanTests(unittest.TestCase):
             def classify(self, posting):
                 self.postings.append(posting)
                 include = posting.startswith("Unpaid")
-                return SimpleNamespace(include=include, label="INCLUDE" if include else "EXCLUDE")
+                return SimpleNamespace(
+                    include=include,
+                    label="INCLUDE" if include else "EXCLUDE",
+                    score=0.9 if include else 0.1,
+                )
 
         saver = self.make_saver(runtime=RuntimeConfig())
         saver.cfg.ai_filter.enabled = True

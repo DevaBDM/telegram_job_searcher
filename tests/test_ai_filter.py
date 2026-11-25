@@ -23,7 +23,7 @@ class AgentBridgeTests(unittest.TestCase):
         rules = FilterConfig(
             rules=["python", "!unpaid", "w:IT"],
             must_include=["Ethiopia"],
-            include_override_min_matches=2,
+            tier_min_matches=2,
         )
         flt = create_filter(AiFilterConfig(enabled=True), rules, config_path)
         self.assertEqual(flt.settings.matching_rules, tuple(rules.rules))
