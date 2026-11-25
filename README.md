@@ -429,6 +429,7 @@ Science`, …); `id=` is the row id to use with `--tailor` / `--note`.
 | `z` | archive this post and open the next one |
 | `x` | move the current post to Trash and open the next one |
 | `d` | move the current post to Trash |
+| `u` | undo the most recent Trash action when its Undo button is available |
 | `q` | quit |
 | `a` `l` `j` `s` `p` | apply / letter-only / job note / show text / paste a post — see [From review to a tailored CV and a job note](#from-review-to-a-tailored-cv-and-a-job-note) |
 
@@ -482,6 +483,31 @@ The review card shows the original Telegram post text, including emojis and
 links, without loading its images or videos. Use **Previous (-)** and **Next (+)**
 or press those keys to move through the current filtered list. Trashing a job
 skips the confirmation and offers an **Undo trash** button on the next page.
+In the web review, use **Focus (f)** to keep a job in a separate short list for jobs needing attention.
+Set **Remind me by** on a job to add it to Focus with a date; the Focus tab shows
+how many reminders are due today or overdue, and lists dated reminders first.
+Removing a job from Focus clears its reminder. Marking a job as applied also
+clears its reminder and removes it from Focus.
+The Active web review also has **Clear filters** and a bulk overdue cleanup. Choose
+how many weeks past the deadline a job must be, then move matching active jobs
+to Trash. The cleanup ignores the current search and channel filters; archived,
+hidden and already trashed jobs are left alone. Trashed jobs can be restored from
+the Trash tab.
+The review filter includes a calendar deadline picker and quick **Today**,
+**Tomorrow**, and **After Tomorrow** links.
+Active posts whose content is more than 80% similar are consolidated into one
+representative. Deadline dates and links do not count against similarity. A
+standalone post can be grouped with the same job inside a longer digest; the
+standalone version is preferred. The **Similar hidden** tab keeps every grouped
+post available for inspection. Use **Keep separate in Active** when two posts
+are similar but describe different jobs; this exception is stored with the job.
+Tailoring, letter, and note actions enter a one-at-a-time queue and open its
+status in a new browser tab, leaving the review page available. Approve each
+task when it reaches the front; later tasks wait for the current one to finish.
+Before a tailoring action can replace existing master CV or letter files, the
+approval page lists them and asks you to confirm you copied or already used the
+versions you need. The read-only documented check opens separately and does not
+write files.
 Rule analysis also offers an undo action after moving a saved false positive to
 Trash. Trash, next and deadline actions update
 the review card in place, keeping the current scroll position. The note form
@@ -492,13 +518,16 @@ review list. Adding a cover letter remains a separate explicit action.
 Open **Rule analysis** in the web header to inspect scanned posts by Included,
 Excluded, or Unmatched result. The audit stores the original post text, every
 matched rule, and the reason for the decision. Edit the ordered rules there and
-reevaluate old audit records; newly included posts can be added to review, and
-false positives can be moved to Trash without losing their audit history.
+reevaluate old audit records; saved posts rejected by the rules are hidden from
+the active list, and posts that now match are shown again. Archived and trashed
+posts keep those states. Unsaved included posts can be added to review from the
+analysis page, and false positives can be moved to Trash without losing their
+audit history.
 After editing `filters.rules` in a text editor, run
 `python main.py --reevaluate-rules` to reapply the current rules to stored audit
-posts and refresh their matched-rule details in local review records. This does
-not fetch Telegram history or call the AI classifier; it exits after the rules
-have been reapplied.
+posts, refresh matched-rule details, and update which saved jobs appear in the
+active list. This does not fetch Telegram history or call the AI classifier; it
+exits after the rules have been reapplied.
 Future scans are audited automatically. Use the historical date-range audit on
 that page to fetch and analyze posts scanned before this audit feature existed;
 it does not alter scan checkpoints or send anything to Saved Messages.
