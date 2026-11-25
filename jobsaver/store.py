@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     deadline     TEXT,
     match_score  REAL,
     score_hidden INTEGER NOT NULL DEFAULT 0,
+    rules_hidden INTEGER NOT NULL DEFAULT 0,
+    similarity_exempt INTEGER NOT NULL DEFAULT 0,
+    focus_at     TEXT,
+    remind_on    TEXT,
     archived_at  TEXT,
     deleted_at   TEXT,
     saved_at     TEXT NOT NULL,
@@ -127,6 +131,18 @@ class Store:
             self._conn.execute(
                 "ALTER TABLE saved_messages ADD COLUMN score_hidden INTEGER NOT NULL DEFAULT 0"
             )
+        if "rules_hidden" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN rules_hidden INTEGER NOT NULL DEFAULT 0"
+            )
+        if "similarity_exempt" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN similarity_exempt INTEGER NOT NULL DEFAULT 0"
+            )
+        if "focus_at" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN focus_at TEXT")
+        if "remind_on" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN remind_on TEXT")
 
         audit_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
@@ -292,7 +308,7 @@ class Store:
     def count_saved(self) -> int:
         row = self._conn.execute(
             "SELECT COUNT(*) AS n FROM saved_messages "
-            "WHERE deleted_at IS NULL AND (archived_at IS NOT NULL OR score_hidden = 0)"
+            "WHERE deleted_at IS NULL AND (archived_at IS NOT NULL OR (score_hidden = 0 AND rules_hidden = 0))"
         ).fetchone()
         return int(row["n"]) if row else 0
 
@@ -306,11 +322,23 @@ class Store:
             )
             return cursor.rowcount > 0
 
+    def trash_overdue(self, cutoff_date: str) -> int:
+        """Move visible, active jobs whose deadlines are old to Trash."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET deleted_at = ? "
+                "WHERE deleted_at IS NULL AND archived_at IS NULL "
+                "AND score_hidden = 0 AND rules_hidden = 0 "
+                "AND deadline IS NOT NULL AND substr(deadline, 1, 10) <= ?",
+                (_now(), cutoff_date),
+            )
+            return cursor.rowcount
+
     def restore_deleted(self, chat_id: int, message_id: int) -> bool:
         """Restore a trashed post to its former active or archived state."""
         with self._cursor() as cursor:
             cursor.execute(
-                "UPDATE saved_messages SET deleted_at = NULL "
+                "UPDATE saved_messages SET deleted_at = NULL, rules_hidden = 0 "
                 "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NOT NULL",
                 (chat_id, message_id),
             )
@@ -325,6 +353,81 @@ class Store:
                 (deadline, chat_id, message_id),
             )
             return cursor.rowcount > 0
+
+    def set_similarity_exempt(self, chat_id: int, message_id: int, exempt: bool) -> bool:
+        """Keep a distinct job out of automatic similar-post grouping."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET similarity_exempt=? "
+                "WHERE chat_id=? AND message_id=? AND deleted_at IS NULL",
+                (int(exempt), chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def set_focus(self, chat_id: int, message_id: int, focused: bool) -> bool:
+        """Add a saved job to or remove it from the user's Focus list."""
+        with self._cursor() as cursor:
+            if focused:
+                cursor.execute(
+                    "UPDATE saved_messages SET focus_at=COALESCE(focus_at, ?) "
+                    "WHERE chat_id=? AND message_id=? AND deleted_at IS NULL",
+                    (_now(), chat_id, message_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE saved_messages SET focus_at=NULL, remind_on=NULL "
+                    "WHERE chat_id=? AND message_id=? AND deleted_at IS NULL",
+                    (chat_id, message_id),
+                )
+            return cursor.rowcount > 0
+
+    def set_focus_reminder(self, chat_id: int, message_id: int, remind_on: str | None) -> bool:
+        """Set a reminder date and ensure the job is on the Focus list."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET focus_at=COALESCE(focus_at, ?), remind_on=? "
+                "WHERE chat_id=? AND message_id=? AND deleted_at IS NULL",
+                (_now(), remind_on, chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def clear_focus(self, chat_id: int, message_id: int) -> bool:
+        """Clear the Focus flag and reminder after the user completes an action."""
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET focus_at=NULL, remind_on=NULL "
+                "WHERE chat_id=? AND message_id=?",
+                (chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def focus_jobs(self) -> list[sqlite3.Row]:
+        """Return focused jobs, with dated reminders first."""
+        return list(self._conn.execute(
+            "SELECT saved_messages.*, scan_audit.text AS post_text "
+            "FROM saved_messages LEFT JOIN scan_audit "
+            "ON scan_audit.chat_id=saved_messages.chat_id "
+            "AND scan_audit.message_id=saved_messages.message_id "
+            "WHERE saved_messages.focus_at IS NOT NULL "
+            "AND saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
+            "ORDER BY CASE WHEN saved_messages.remind_on IS NULL THEN 1 ELSE 0 END, "
+            "saved_messages.remind_on, saved_messages.focus_at DESC, saved_messages.id DESC"
+        ))
+
+    def count_focus(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages WHERE focus_at IS NOT NULL "
+            "AND archived_at IS NULL AND deleted_at IS NULL"
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def count_focus_due(self, through_date: str) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages WHERE focus_at IS NOT NULL "
+            "AND archived_at IS NULL AND deleted_at IS NULL AND remind_on IS NOT NULL AND remind_on<=?",
+            (through_date,),
+        ).fetchone()
+        return int(row["n"]) if row else 0
 
     def archive_saved(self, chat_id: int, message_id: int, archived: bool = True) -> bool:
         """Hide a post from the normal review flow (or bring it back).
@@ -356,8 +459,12 @@ class Store:
         """Trashed posts, newest deletion first, with their original metadata."""
         return list(
             self._conn.execute(
-                "SELECT * FROM saved_messages WHERE deleted_at IS NOT NULL "
-                "ORDER BY deleted_at DESC, id DESC"
+                "SELECT saved_messages.*, scan_audit.text AS post_text "
+                "FROM saved_messages LEFT JOIN scan_audit "
+                "ON scan_audit.chat_id=saved_messages.chat_id "
+                "AND scan_audit.message_id=saved_messages.message_id "
+                "WHERE saved_messages.deleted_at IS NOT NULL "
+                "ORDER BY saved_messages.deleted_at DESC, saved_messages.id DESC"
             )
         )
 
@@ -377,33 +484,40 @@ class Store:
         review.
         """
         where = (
-            " WHERE archived_at IS NOT NULL AND deleted_at IS NULL"
+            " WHERE saved_messages.archived_at IS NOT NULL AND saved_messages.deleted_at IS NULL"
             if archived
-            else " WHERE archived_at IS NULL AND deleted_at IS NULL AND score_hidden = 0"
+            else " WHERE saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
+                 "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0"
         )
         if archived:
-            order = " ORDER BY archived_at DESC, id DESC"
+            order = " ORDER BY saved_messages.archived_at DESC, saved_messages.id DESC"
         elif null_first:
             order = """
-                ORDER BY CASE WHEN match_score IS NULL THEN 1 ELSE 0 END,
-                         match_score DESC,
-                         CASE WHEN deadline IS NULL THEN 0 ELSE 1 END,
-                         CASE WHEN deadline IS NULL THEN message_date END ASC,
-                         deadline,
-                         message_date DESC,
-                         id
+                ORDER BY CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END,
+                         saved_messages.match_score DESC,
+                         CASE WHEN saved_messages.deadline IS NULL THEN 0 ELSE 1 END,
+                         CASE WHEN saved_messages.deadline IS NULL THEN saved_messages.message_date END ASC,
+                         saved_messages.deadline,
+                         saved_messages.message_date DESC,
+                         saved_messages.id
             """
         else:
             order = """
-                ORDER BY CASE WHEN match_score IS NULL THEN 1 ELSE 0 END,
-                         match_score DESC,
-                         CASE WHEN deadline IS NULL THEN 1 ELSE 0 END,
-                         deadline,
-                         message_date DESC,
-                         id
+                ORDER BY CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END,
+                         saved_messages.match_score DESC,
+                         CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END,
+                         saved_messages.deadline,
+                         saved_messages.message_date DESC,
+                         saved_messages.id
             """
         return list(
-            self._conn.execute("SELECT * FROM saved_messages" + where + order)
+            self._conn.execute(
+                "SELECT saved_messages.*, scan_audit.text AS post_text "
+                "FROM saved_messages LEFT JOIN scan_audit "
+                "ON scan_audit.chat_id=saved_messages.chat_id "
+                "AND scan_audit.message_id=saved_messages.message_id "
+                + where + order
+            )
         )
 
     def recent_saved(self, limit: int = 10) -> list[sqlite3.Row]:
@@ -523,10 +637,10 @@ class Store:
                             reason += f"; included despite {result.excluded_by}"
                     elif result.decision.value == "EXCLUDE":
                         if getattr(matcher, "has_tier_markers", False):
+                            threshold = 1 if result.matched_tier == 1 else matcher.tier_min_matches
                             reason = (
                                 f"excluded by {result.excluded_by}; Tier {result.matched_tier} "
-                                f"exclusion threshold met ({result.tier_match_count}/"
-                                f"{matcher.tier_min_matches})"
+                                f"exclusion threshold met ({result.tier_match_count}/{threshold})"
                             )
                         else:
                             include_count = sum(1 for rule in rules if not rule.startswith(matcher.exclude_symbol))
@@ -545,8 +659,10 @@ class Store:
                          json.dumps(rules, ensure_ascii=False), _now(), row["id"]),
                     )
                     write.execute(
-                        "UPDATE saved_messages SET matched=? WHERE chat_id=? AND message_id=?",
-                        (", ".join(result.keywords), row["chat_id"], row["message_id"]),
+                        "UPDATE saved_messages SET matched=?, rules_hidden=?, score_hidden=0 "
+                        "WHERE chat_id=? AND message_id=?",
+                        (", ".join(result.keywords), int(result.decision.value != "INCLUDE"),
+                         row["chat_id"], row["message_id"]),
                     )
                     updated += 1
             offset += len(batch)
@@ -581,7 +697,7 @@ class Store:
         with self._cursor() as cursor:
             cursor.execute(
                 "UPDATE saved_messages SET score_hidden = CASE "
-                "WHEN match_score >= ? THEN 0 ELSE 1 END "
+                "WHEN match_score >= ? THEN 0 ELSE 1 END, rules_hidden=0 "
                 "WHERE match_score IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL",
                 (threshold,),
             )
@@ -598,11 +714,11 @@ class Store:
 
         active = self._conn.execute(
             "SELECT COUNT(*) FROM saved_messages WHERE archived_at IS NULL "
-            "AND deleted_at IS NULL AND score_hidden = 0"
+            "AND deleted_at IS NULL AND score_hidden = 0 AND rules_hidden = 0"
         ).fetchone()[0]
         hidden = self._conn.execute(
             "SELECT COUNT(*) FROM saved_messages WHERE archived_at IS NULL "
-            "AND deleted_at IS NULL AND score_hidden = 1"
+            "AND deleted_at IS NULL AND score_hidden = 1 AND rules_hidden = 0"
         ).fetchone()[0]
         return {"included": included, "added": added, "active": int(active), "hidden": int(hidden)}
 
@@ -617,7 +733,7 @@ class Store:
             self.archive_saved(int(row["chat_id"]), int(row["message_id"]), archived=False)
             with self._cursor() as cursor:
                 cursor.execute(
-                    "UPDATE saved_messages SET score_hidden=0 WHERE chat_id=? AND message_id=?",
+                    "UPDATE saved_messages SET score_hidden=0, rules_hidden=0 WHERE chat_id=? AND message_id=?",
                     (int(row["chat_id"]), int(row["message_id"])),
                 )
             return int(existing["id"])

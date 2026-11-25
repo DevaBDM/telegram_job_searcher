@@ -78,7 +78,6 @@ class FilterConfig:
     fuzzy_threshold: int = 70    # 0-100, lower = more lenient (only when fuzzy is true)
     tier_min_matches: int = 2  # distinct same-polarity hits required in each later tier
 
-
 @dataclass
 class AiFilterConfig:
     """Primary profile-aware classifier with keyword-rule fallback."""
