@@ -87,20 +87,51 @@ body { margin: 0; background: #14161a; color: #e6e8ea;
        font: 15px/1.5 ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif; }
 a { color: #7cc4ff; text-decoration: none; }
 a:hover { text-decoration: underline; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid #75b7ff; outline-offset: 2px; }
 header { position: sticky; top: 0; z-index: 2; background: #1b1e23;
          border-bottom: 1px solid #2a2f36; padding: 10px 24px;
          display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
 header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; }
 header .counts { color: #9aa4af; font-size: 13px; }
-main { max-width: 980px; margin: 0 auto; padding: 18px 24px 60px; }
-.review-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 18px; align-items: start; }
-.job-list { position: sticky; top: 66px; max-height: calc(100vh - 86px); overflow: auto; }
+main { max-width: 1280px; margin: 0 auto; padding: 22px 28px 64px; }
+.review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 300px); gap: 22px; align-items: start; }
+.review-layout > section { min-width: 0; }
+.job-list { position: sticky; top: 82px; z-index: 1; min-width: 0; max-height: calc(100vh - 102px); overflow: auto; }
 .job-list .queue { margin-top: 10px; }
 .job-list li { padding: 8px 7px; }
 .job-list li.current { background: #223042; border-radius: 6px; }
-.job-list a { display: block; }
-@media (max-width: 850px) { .review-layout { grid-template-columns: 1fr; } .job-list { position: static; max-height: 340px; } }
+.job-list a { display: block; border-radius: 5px; padding: 2px 4px; overflow-wrap: anywhere; }
+.job-list li.current a { color: #fff; font-weight: 650; }
+.job-list li:hover { background: #20262e; border-radius: 6px; }
+@media (max-width: 850px) { .review-layout { grid-template-columns: minmax(0, 1fr); } .job-list { position: static; max-height: 420px; } }
 form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
+.view-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; padding-bottom: 14px;
+  border-bottom: 1px solid #2a2f36; }
+.view-position { margin-left: auto; align-self: center; color: #8f99a4; font-size: 12.5px; }
+.filter-panel { background: #191d22; border: 1px solid #303741; border-radius: 10px;
+  padding: 14px; margin: 0 0 16px; }
+.filter-form { display: grid; gap: 14px; margin: 0 !important; }
+.filter-primary { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .7fr) minmax(0, .8fr) auto;
+  gap: 10px; align-items: end; }
+.filter-field { display: grid; gap: 4px; min-width: 0; }
+.filter-field > span, .filter-group-label { color: #aeb7c1; font-size: 12px; font-weight: 650; letter-spacing: .02em; }
+.filter-field input, .filter-field select { width: 100%; min-width: 0; min-height: 42px; }
+.filter-primary > button { min-height: 42px; white-space: nowrap; }
+@media (max-width: 1100px) and (min-width: 651px) {
+  .filter-primary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .filter-keyword { grid-column: 1 / -1; }
+  .filter-primary > button { justify-self: start; }
+}
+.filter-secondary { display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: start;
+  padding-top: 12px; border-top: 1px solid #2a2f36; }
+.filter-group { display: grid; gap: 6px; }
+.filter-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+.filter-actions .btn { min-height: 36px; display: inline-flex; align-items: center; }
+.filter-actions .btn.active-filter { background: #1f6feb; border-color: #5595ff; color: #fff;
+  box-shadow: 0 0 0 2px rgb(31 111 235 / 20%); font-weight: 650; }
+.filter-actions .btn.clear-filter { color: #c4ccd5; background: #20242a; }
+.filter-actions .btn.clear-filter:hover { background: #303741; }
 input[type=search], select, textarea {
   background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
   border-radius: 6px; padding: 7px 10px; font: inherit; }
@@ -120,7 +151,9 @@ button.primary:hover, a.btn.primary:hover { background: #2a7cf5; }
 button.danger { border-color: #6b2b2b; color: #ffb4b4; }
 button.danger:hover { background: #4a2020; }
 .channel { font-weight: 600; font-size: 18px; }
-.similar-next { margin-left: auto; }
+.similar-nav { display: flex; flex-wrap: wrap; gap: 7px; margin-left: auto; }
+.similar-nav .btn { background: #2b2440; border-color: #584776; color: #e4d8ff; }
+.similar-nav .btn:hover { background: #3a3054; }
 .sub { color: #8f99a4; font-size: 12.5px; }
 .chip { display: inline-block; font-size: 11.5px; padding: 1px 7px; margin-left: 6px;
         border-radius: 999px; background: #223042; color: #9fc7f5; border: 1px solid #2c435c; }
@@ -133,12 +166,49 @@ button.danger:hover { background: #4a2020; }
          border-radius: 10px; }
 .card { background: #191d22; border: 1px solid #262c33; border-radius: 10px;
         padding: 16px 18px; margin-bottom: 16px; }
+.job-details { padding: 20px; }
+.job-heading { padding-bottom: 12px; border-bottom: 1px solid #2a2f36; }
+.job-heading .channel { min-width: 0; overflow-wrap: anywhere; }
+.job-actions { margin-top: 14px; padding-top: 14px; border-top: 1px solid #2a2f36; }
+.job-action-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.action-group, .posting-action-group { min-width: 0; background: #15191e; border: 1px solid #2a3038;
+  border-radius: 8px; padding: 10px; }
+.action-group.navigation-group { grid-column: 1 / -1; }
+.action-group.trash-group { border-color: #593238; background: #1d171a; }
+.action-group.restore-group { border-color: #315441; background: #151d18; }
+.action-group-label, .posting-group-label { display: block; margin: 0 0 8px; color: #aeb7c1;
+  font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
+.action-buttons, .posting-action-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.action-buttons form { display: inline-flex; margin: 0; }
+.action-buttons button, .action-buttons .btn { min-height: 40px; }
+.action-buttons .danger-actions { margin: 0 !important; padding: 0; border: 0; }
+button.success { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
+button.success:hover { background: #286141; }
+button.accent { background: #35294c; border-color: #59427c; color: #e0d0ff; }
+button.accent:hover { background: #463363; }
+.posting-action-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
+.posting-action-group.research-group { grid-column: 1 / -1; }
+.posting-action-group button { min-height: 42px; }
+.posting-action-group [value="tailor"] { background: #1f6feb; border-color: #5595ff; color: #fff; font-weight: 650; }
+.posting-action-group [value="letter"] { background: #173d4b; border-color: #2d7187; color: #c2f1ff; }
+.posting-action-group [value="note"] { background: #35294c; border-color: #59427c; color: #e0d0ff; }
+.posting-action-group [value="note_applied"] { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
+.posting-action-group [value="check_existing"] { background: #262b33; border-color: #526071; }
+.posting-action-group [value="note_update"] { background: #303b4a; border-color: #536b86; }
+.posting-label { display: block; margin: 0 0 6px; font-weight: 650; }
+.note-status-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .65fr);
+  gap: 8px 12px; margin: 12px 0; padding: 12px; border: 1px solid #303741; border-radius: 8px; }
+.note-field { display: grid; gap: 4px; min-width: 0; color: #aeb7c1; font-size: 12px; }
+.note-field select, .note-field input { width: 100%; min-width: 0; min-height: 40px; }
+.note-status-controls .sub { grid-column: 1 / -1; }
+.posting-editor > p { max-width: 75ch; }
+.posting-editor textarea:focus, .filter-field input:focus, .filter-field select:focus {
+  outline: 2px solid #5595ff; outline-offset: 1px; border-color: #5595ff; }
 dl.meta { display: grid; grid-template-columns: 130px 1fr; gap: 6px 14px; margin: 0; }
 dl.meta dt { color: #8f99a4; font-size: 13px; }
 dl.meta dd { margin: 0; overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row form { display: inline; margin: 0; }
-.note-status-controls { margin: 12px 0; padding: 12px; border: 1px solid #303741; border-radius: 8px; }
 .danger-actions { margin-left: 10px !important; padding-left: 12px; border-left: 2px solid #6b2b2b; }
 .telegram-text { background: #0f1216; border: 1px solid #262c33; border-radius: 8px;
   padding: 14px; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 8px 0 0; }
@@ -167,6 +237,21 @@ kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414
   .danger-actions { margin-left: 0 !important; padding: 10px 0 0; border-left: 0; border-top: 2px solid #6b2b2b; flex-basis: 100%; }
   .danger-actions button { width: 100%; }
   input[type=search] { min-width: 0; width: 100%; }
+  .filter-panel { padding: 12px; }
+  .filter-primary { grid-template-columns: 1fr; gap: 9px; }
+  .filter-primary > button { width: 100%; }
+  .filter-secondary { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .filter-actions .btn { flex: 1 1 auto; justify-content: center; text-align: center; }
+  .view-position { width: 100%; margin-left: 0; }
+  .similar-nav { width: 100%; margin-left: 0; }
+  .similar-nav .btn { flex: 1 1 auto; justify-content: center; text-align: center; }
+  .job-action-groups, .posting-action-groups { grid-template-columns: minmax(0, 1fr); }
+  .action-group.navigation-group, .posting-action-group.research-group { grid-column: auto; }
+  .action-buttons > *, .posting-action-buttons > * { flex: 1 1 auto; }
+  .action-buttons form { display: flex; }
+  .action-buttons button, .action-buttons .btn, .posting-action-group button { width: 100%; }
+  .note-status-controls { grid-template-columns: 1fr; }
+  .note-status-controls .sub { grid-column: auto; }
   dl.meta { grid-template-columns: 1fr; gap: 2px; }
   dl.meta dd { margin-bottom: 8px; }
   textarea { min-height: 180px; }
@@ -300,6 +385,22 @@ SCRIPT = r"""
     } catch (err) {}
   });
   var initReviewPage = function () {
+    var searchForm = document.querySelector("form.search[method='get'][action='/']");
+    if (searchForm) {
+      var deadlineInput = searchForm.querySelector("input[name='deadline']");
+      if (deadlineInput) {
+        deadlineInput.onchange = function () {
+          var target = new URL(searchForm.action, location.href);
+          target.search = new URLSearchParams(new FormData(searchForm)).toString();
+          var y = window.scrollY;
+          fetchReviewPage(target.href)
+            .then(function (markup) {
+              if (!replaceReviewPage(markup, target.href, y, true, y)) location.href = target.href;
+            })
+            .catch(function () { location.href = target.href; });
+        };
+      }
+    }
     var auto = document.body.getAttribute("data-open") === "1";
     var open = document.getElementById("act-open");
     if (auto && open) {
@@ -906,13 +1007,20 @@ def render_review(
     base_focus = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline)
     base_similar = _review_query(token, view="similar", query=query, channel=channel, deadline=deadline)
     focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
-    focus_class = "btn primary" if focus_due_count else "btn"
+    active_tab = "btn active-filter"
+    normal_tab = "btn"
+    focus_class = active_tab if view == "focus" or focus_due_count else normal_tab
+    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+    after_tomorrow = (date.fromisoformat(today) + timedelta(days=2)).isoformat()
+    today_class = "btn active-filter" if deadline == today else "btn"
+    tomorrow_class = "btn active-filter" if deadline == tomorrow else "btn"
+    after_tomorrow_class = "btn active-filter" if deadline == after_tomorrow else "btn"
     tabs = (
-        f'<a class="btn" href="{_e(base_active)}">Active</a> '
-        f'<a class="btn" href="{_e(base_archive)}">Archive ({total_archived})</a> '
+        f'<a class="{active_tab if view == "active" else normal_tab}" href="{_e(base_active)}">Active</a> '
+        f'<a class="{active_tab if view == "archive" else normal_tab}" href="{_e(base_archive)}">Archive ({total_archived})</a> '
         f'<a class="{focus_class}" href="{_e(base_focus)}">{_e(focus_label)}</a> '
-        f'<a class="btn" href="{_e(base_similar)}">Similar hidden ({similar_count})</a> '
-        f'<a class="btn" href="{_e(base_trash)}">Trash ({total_trashed})</a>'
+        f'<a class="{active_tab if view == "similar" else normal_tab}" href="{_e(base_similar)}">Similar hidden ({similar_count})</a> '
+        f'<a class="{active_tab if view == "trash" else normal_tab}" href="{_e(base_trash)}">Trash ({total_trashed})</a>'
     )
     undo_control = (
         _action_form(
@@ -922,22 +1030,45 @@ def render_review(
         if undo_id.isdigit() else ""
     )
     search = f"""
-<form class="search" method="get" action="/">
+<section class="filter-panel" aria-label="Job filters">
+<form class="search filter-form" method="get" action="/">
   {_token_input(token)}
   <input type="hidden" name="view" value="{_e(view)}">
-  <input type="search" name="q" value="{_e(query)}" placeholder="channel, rule, deadline, today, or YYYY-MM-DD…">
-  <label for="deadline-filter">Deadline</label>
-  <input id="deadline-filter" type="date" name="deadline" value="{_e(deadline)}" aria-label="Filter by deadline date">
-  <select name="channel">
-    <option value="">all channels</option>
-    {''.join(f'<option value="{_e(c)}"{" selected" if c == channel else ""}>{_e(c)}</option>' for c in channels)}
-  </select>
-  <button class="primary" type="submit">Filter queue</button>
-  <a class="btn" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today))}">Today</a>
-  <a class="btn" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=(date.fromisoformat(today) + timedelta(days=1)).isoformat()))}">Tomorrow</a>
-  <a class="btn" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=(date.fromisoformat(today) + timedelta(days=2)).isoformat()))}">After Tomorrow</a>
-  <a class="btn" href="{_e(_review_query(token, view=view))}">Clear filters</a>
+  <div class="filter-primary">
+    <label class="filter-field filter-keyword" for="job-search"><span>Search jobs</span>
+      <input id="job-search" type="search" name="q" value="{_e(query)}" placeholder="Title, company, skill, or keyword">
+    </label>
+    <label class="filter-field" for="deadline-filter"><span>Deadline date</span>
+      <input id="deadline-filter" type="date" name="deadline" value="{_e(deadline)}">
+    </label>
+    <label class="filter-field" for="channel-filter"><span>Channel</span>
+      <select id="channel-filter" name="channel">
+        <option value="">All channels</option>
+        {''.join(f'<option value="{_e(c)}"{" selected" if c == channel else ""}>{_e(c)}</option>' for c in channels)}
+      </select>
+    </label>
+    <button class="primary" type="submit">Apply filters</button>
+  </div>
+  <div class="filter-secondary">
+    <div class="filter-group" aria-label="Quick deadline filters">
+      <span class="filter-group-label">Quick deadline</span>
+      <div class="filter-actions">
+        <a class="{today_class}" aria-current="{'date' if deadline == today else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today))}">Today</a>
+        <a class="{tomorrow_class}" aria-current="{'date' if deadline == tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=tomorrow))}">Tomorrow</a>
+        <a class="{after_tomorrow_class}" aria-current="{'date' if deadline == after_tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=after_tomorrow))}">After tomorrow</a>
+      </div>
+    </div>
+    <div class="filter-group" aria-label="Clear filters">
+      <span class="filter-group-label">Clear</span>
+      <div class="filter-actions">
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel))}">Deadline</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel, deadline=deadline))}">Search</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel))}">Both</a>
+      </div>
+    </div>
+  </div>
 </form>
+</section>
 """
     overdue_cleanup = "" if view != "active" else f"""
 <form class="search" method="post" action="/cleanup/overdue">
@@ -955,7 +1086,7 @@ def render_review(
         resume = _review_query(token, view=view, query=query, channel=channel, deadline=deadline)
         note = message or "Review paused (q)."
         body = (
-            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}{overdue_cleanup}'
+            f'<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>{search}{overdue_cleanup}'
             f'<div class="empty"><p>{_e(note)}</p>'
             f'<p>{undo_control}<a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
         )
@@ -974,7 +1105,7 @@ def render_review(
             else "Nothing to review — run <code>python main.py --once</code>, or open Archive."
         )
         body = (
-            f'<div class="row" style="margin-bottom:14px">{tabs}</div>{search}{overdue_cleanup}'
+            f'<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>{search}{overdue_cleanup}'
             f'<div class="empty">{empty}{undo_control}</div>'
         )
         return _layout("JobSaver review", body, token=token, counts=counts)
@@ -1032,32 +1163,32 @@ def render_review(
     )
     if trashed:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, action="restore_trash_open", label="Restore + open next", button_id="act-x")
-            + _action_form(row_id, token, view, query, channel, deadline, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d")
+            _action_form(row_id, token, view, query, channel, deadline, action="restore_trash_open", label="Restore + open next", button_id="act-x", kind="success")
+            + _action_form(row_id, token, view, query, channel, deadline, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d", kind="success")
         )
         archive_control = ""
     else:
         delete_controls = (
             _action_form(row_id, token, view, query, channel, deadline, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
-            + _action_form(row_id, token, view, query, channel, deadline, action="delete", label="Trash this post only" if has_similars else "Trash (d)", button_id="act-d", kind="danger danger-actions")
+            + _action_form(row_id, token, view, query, channel, deadline, action="delete", label="Trash this post only" if has_similars else "Trash (d)", button_id="act-d", kind="danger")
         )
-        archive_control = _action_form(row_id, token, view, query, channel, deadline, action=archive_action, label=archive_label, button_id="act-z")
+        archive_control = _action_form(row_id, token, view, query, channel, deadline, action=archive_action, label=archive_label, button_id="act-z", kind="success")
     focused = bool(_value(row, "focus_at", None))
     focus_control = "" if trashed else _action_form(
         row_id, token, view, query, channel, deadline, action="toggle_focus",
         label="Remove from Focus (f)" if focused else "Add to Focus (f)",
-        button_id="act-focus",
+        button_id="act-focus", kind="accent",
     )
     similarity_control = ""
     if view == "similar":
         similarity_control = _action_form(
             row_id, token, view, query, channel, deadline,
-            action="keep_separate", label="Keep separate in Active", button_id="act-separate",
+            action="keep_separate", label="Keep separate in Active", button_id="act-separate", kind="accent",
         )
     elif _value(row, "similarity_exempt"):
         similarity_control = _action_form(
             row_id, token, view, query, channel, deadline,
-            action="group_similar", label="Group similar posts again", button_id="act-separate",
+            action="group_similar", label="Group similar posts again", button_id="act-separate", kind="accent",
         )
 
     group_controls = ""
@@ -1066,7 +1197,7 @@ def render_review(
             group_controls = _action_form(
                 row_id, token, view, query, channel, deadline,
                 action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
-                button_id="act-restore-similar",
+                button_id="act-restore-similar", kind="success",
             )
         else:
             group_controls = _action_form(
@@ -1078,30 +1209,50 @@ def render_review(
                 group_controls += _action_form(
                     row_id, token, view, query, channel, deadline,
                     action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
-                    button_id="act-restore-similar",
+                    button_id="act-restore-similar", kind="success",
                 )
             else:
                 group_controls += _action_form(
                     row_id, token, view, query, channel, deadline,
                     action="archive_similar", label=f"Archive all similar ({len(similar_ids)})",
-                    button_id="act-archive-similar",
+                    button_id="act-archive-similar", kind="success",
                 )
 
+    status_controls = archive_control + focus_control + similarity_control
+    status_group = (
+        f'<section class="action-group"><span class="action-group-label">Job status</span>'
+        f'<div class="action-buttons">{status_controls}</div></section>'
+        if status_controls else ""
+    )
+    related_group = (
+        f'<section class="action-group"><span class="action-group-label">Similar posts</span>'
+        f'<div class="action-buttons">{group_controls}</div></section>'
+        if group_controls else ""
+    )
+    restore_mode = trashed
+    manage_group = (
+        f'<section class="action-group {"restore-group" if restore_mode else "trash-group"}">'
+        f'<span class="action-group-label">{"Restore" if restore_mode else "Trash"}</span>'
+        f'<div class="action-buttons">{delete_controls}</div></section>'
+    )
     actions = f"""
-<div class="row">
-  <a class="btn primary" id="act-open" href="{_e(open_href)}">Open (o / Enter)</a>
-  {web_btn}
-  {_action_form(row_id, token, view, query, channel, deadline, action="next_open", label="Skip + open next (n)", button_id="act-n")}
-  {previous_button}
-  {_action_form(row_id, token, view, query, channel, deadline, action="next", label="Next (+)", button_id="act-gt")}
-  {delete_controls}
-  {archive_control}
-  {group_controls}
-  {focus_control}
-  {similarity_control}
-  <button type="button" id="act-s">Show text (s)</button>
-  <button type="button" id="act-p">Paste a post (p)</button>
-  <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, done=True))}">Quit (q)</a>
+<div class="job-action-groups">
+  <section class="action-group navigation-group">
+    <span class="action-group-label">Review and navigation</span>
+    <div class="action-buttons">
+      <a class="btn primary" id="act-open" href="{_e(open_href)}">Open job (o / Enter)</a>
+      {web_btn}
+      {_action_form(row_id, token, view, query, channel, deadline, action="next_open", label="Skip + open next (n)", button_id="act-n", kind="accent")}
+      {previous_button}
+      {_action_form(row_id, token, view, query, channel, deadline, action="next", label="Next (+)", button_id="act-gt")}
+      <button type="button" id="act-s">Show text (s)</button>
+      <button type="button" id="act-p">Paste a post (p)</button>
+      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, done=True))}">Quit (q)</a>
+    </div>
+  </section>
+  {status_group}
+  {manage_group}
+  {related_group}
 </div>
 <p class="hint">
   Same walk as <code>--review --null-first</code>: posts with no deadline first
@@ -1125,11 +1276,13 @@ def render_review(
         for status in status_options
     )
     note_status_controls = f'''
-    <div class="row note-status-controls">
-      <label for="note-status">Job note status</label>
-      <select id="note-status" name="status">{status_choices}</select>
-      <label for="applied-date">Applied date</label>
-      <input id="applied-date" type="date" name="applied_date" value="{_e(applied_date_value)}">
+    <div class="note-status-controls">
+      <label class="note-field" for="note-status">Job note status
+        <select id="note-status" name="status">{status_choices}</select>
+      </label>
+      <label class="note-field" for="applied-date">Applied date
+        <input id="applied-date" type="date" name="applied_date" value="{_e(applied_date_value)}">
+      </label>
       <span class="sub">Applied jobs move to Archive and leave the active list.</span>
     </div>
 '''
@@ -1199,6 +1352,7 @@ def render_review(
         )
     similar_next = ""
     similar_previous = ""
+    similar_controls = ""
     similar_ids = list(_value(row, "_similar_ids", []) or [])
     if len(similar_ids) > 1:
         current_index = next(
@@ -1235,6 +1389,7 @@ def render_review(
             f'title="Open the next similar job">Next similar → '
             f'{current_number}/{len(similar_ids)}</a>'
         )
+        similar_controls = f'<div class="similar-nav">{similar_previous}{similar_next}</div>'
     deadline_editor = "" if trashed else f"""
   <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:12px">
     {_hidden_filters(token, view, query, channel, deadline)}
@@ -1279,19 +1434,18 @@ def render_review(
     )
     body = f"""
 <div class="review-layout"><section>
-<div class="row" style="margin-bottom:14px">{tabs}
-  <span class="muted">[{index}/{total}] · id={_e(row_id)}</span>
-</div>
+<nav class="view-tabs" aria-label="Job lists">{tabs}
+  <span class="view-position">{index} of {total} · ID { _e(row_id) }</span>
+</nav>
 {search}
 {overdue_cleanup}
 {similar_info}
 {notice}
-<div class="card">
-  <div class="row">
+<div class="card job-details">
+  <div class="row job-heading">
     <span class="channel">{_e(_value(row, "chat_title"))}</span>
     {_badges(entry)}
-    {similar_previous}
-    {similar_next}
+    {similar_controls}
   </div>
   <dl class="meta" style="margin-top:12px">
     <dt>matched rules</dt><dd>{_e(_value(row, "matched"))}</dd>
@@ -1306,13 +1460,13 @@ def render_review(
   </dl>
   {deadline_editor}
   {reminder_editor}
-  <div style="margin-top:14px">{actions}</div>
+  <div class="job-actions">{actions}</div>
   {show_block}
 </div>
 {telegram_content}
 
-<div class="card">
-  <strong>Posting text — one box for every action</strong>
+<div class="card posting-editor">
+  <strong>Job posting and application tools</strong>
   <p class="muted" style="margin:6px 0 10px">
     Telegram is usually only the teaser. Open (o), copy the listing, paste it
     here. Choose the note status and application date below. Note only never
