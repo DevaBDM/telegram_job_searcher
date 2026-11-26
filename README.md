@@ -501,13 +501,16 @@ standalone post can be grouped with the same job inside a longer digest; the
 standalone version is preferred. The **Similar hidden** tab keeps every grouped
 post available for inspection. Use **Keep separate in Active** when two posts
 are similar but describe different jobs; this exception is stored with the job.
-Tailoring, letter, and note actions enter a one-at-a-time queue and open its
-status in a new browser tab, leaving the review page available. Approve each
-task when it reaches the front; later tasks wait for the current one to finish.
-Before a tailoring action can replace existing master CV or letter files, the
-approval page lists them and asks you to confirm you copied or already used the
-versions you need. The read-only documented check opens separately and does not
-write files.
+Tailoring, letter, and note actions enter a one-at-a-time queue and open their
+status in a new browser tab, leaving the review page available. Queued tasks
+start automatically when the current task finishes. After tailoring, JobSaver
+uses the local model to identify the role and employer, then files the generated
+CV and letters under `documents/CV/specific`, `documents/pdf/specific`, and
+`documents/CoverLetters/specific`. Existing application files are kept under
+unique names, so later tailoring runs do not wait for replacement approval.
+The tailoring agent itself remains responsible only for producing the CV and
+letters. The read-only documented check opens separately and does not write
+files.
 Rule analysis also offers an undo action after moving a saved false positive to
 Trash. Trash, next and deadline actions update
 the review card in place, keeping the current scroll position. The note form

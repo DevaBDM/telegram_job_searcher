@@ -6,10 +6,10 @@ This module is a thin bridge, on purpose:
 * ``agent_tailer`` decides **what** the CV and cover letter look like;
 * ``agent_jobnote`` decides **what** the vault note looks like.
 
-Nothing here edits a CV, a letter or a note.  It writes the post text to a file
-and calls the two one-shot entry points, streaming their output so you can see
-the model work.  Both agents enforce their own write sandbox, so a bug here
-cannot corrupt the vault.
+The agents own document content and note creation. This bridge writes the post
+text, calls their one-shot entry points, streams their output, and files a
+finished tailored set under its job identity so the next task can reuse the
+agent's working paths without replacing the previous application files.
 
 Duplicate detection is the note agent's job too: ``find_existing()`` calls its
 read-only ``--match`` mode (same fuzzy matcher the agent uses before writing),
@@ -33,6 +33,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -70,7 +71,12 @@ CAREER_DIR = VAULT_ROOT / "15 - Career & Portfolio"
 CV_PDF = CAREER_DIR / "documents" / "pdf" / "CV_Dawit_Berhan.pdf"
 CV_TEX = CAREER_DIR / "documents" / "CV" / "CV_Dawit_Berhan.tex"
 LETTER = CAREER_DIR / "documents" / "CoverLetters" / "cover_letter_Dawit_Berhan.md"
+LETTER_TEX = CAREER_DIR / "documents" / "CoverLetters" / "cover_letter_Dawit_Berhan.tex"
+LETTER_PDF = CAREER_DIR / "documents" / "pdf" / "cover_letter_Dawit_Berhan.pdf"
 ARCHIVE_DIR = CAREER_DIR / "documents" / "archive"
+SPECIFIC_CV_DIR = CAREER_DIR / "documents" / "CV" / "specific"
+SPECIFIC_LETTER_DIR = CAREER_DIR / "documents" / "CoverLetters" / "specific"
+SPECIFIC_PDF_DIR = CAREER_DIR / "documents" / "pdf" / "specific"
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:1234/v1"
 
@@ -213,7 +219,7 @@ class RunOutcome:
 def snapshot_artifacts() -> dict[Path, float]:
     """Modification times of everything the agents can produce."""
     seen: dict[Path, float] = {}
-    for path in (LETTER, CV_TEX, CV_PDF):
+    for path in (LETTER, LETTER_TEX, LETTER_PDF, CV_TEX, CV_PDF):
         try:
             seen[path] = path.stat().st_mtime
         except OSError:
@@ -236,6 +242,176 @@ def _changed(before: Mapping[Path, float], after: Mapping[Path, float]) -> list[
     ]
     changed.sort(key=lambda item: item[1], reverse=True)
     return [rel(path) for path, _mtime in changed]
+
+
+def _posting_without_provenance(posting: str) -> str:
+    return "\n".join(
+        line for line in posting.splitlines()
+        if not re.match(r"(?i)^\s*(?:Posting|Channel|Posted):\s*", line)
+    ).strip()
+
+
+def _fallback_application_identity(posting: str) -> tuple[str, str]:
+    text = _posting_without_provenance(posting)
+    role = ""
+    organization = ""
+    for line in text.splitlines()[:30]:
+        cleaned = line.strip().lstrip("#*-• ").strip()
+        if not cleaned:
+            continue
+        title = re.match(
+            r"(?i)^(?:job\s+title|position\s+title|position|role|vacancy|title)\s*[:\-]\s*(.+)$",
+            cleaned,
+        )
+        employer = re.match(
+            r"(?i)^(?:organization|organisation|company|employer|hiring\s+organization)\s*[:\-]\s*(.+)$",
+            cleaned,
+        )
+        if title and not role:
+            role = title.group(1).strip()
+        elif employer and not organization:
+            organization = employer.group(1).strip()
+    if not role:
+        role = first_line(text)
+    return role, organization or "Unknown organization"
+
+
+def identify_application(posting: str, *, timeout: float = 25.0) -> tuple[str, str, str]:
+    """Use the configured local model to extract an exact role and employer.
+
+    The fallback reads conventional labelled lines and the posting's first line;
+    it never blocks a completed tailoring run if the local model is unavailable.
+    """
+    clean = _posting_without_provenance(posting)
+    fallback_role, fallback_org = _fallback_application_identity(clean)
+    endpoint = os.environ.get("LLAMA_SERVER_URL", DEFAULT_ENDPOINT).rstrip("/")
+    model = os.environ.get("LLAMA_SERVER_MODEL", "local")
+    api_key = os.environ.get("LLAMA_SERVER_API_KEY", "")
+    payload = {
+        "model": model,
+        "temperature": 0,
+        "max_tokens": 160,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "Extract the exact job title and hiring organization from the job posting. "
+                    "Return only a JSON object with string fields role and organization. "
+                    "Use empty strings when the posting does not state a value. Do not use a "
+                    "Telegram channel, staffing agency, or source name as the employer unless "
+                    "the posting identifies it as the hiring organization. Never invent details."
+                ),
+            },
+            {"role": "user", "content": clean[:24000]},
+        ],
+    }
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    request = urllib.request.Request(
+        endpoint + "/chat/completions",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            result = json.loads(response.read().decode("utf-8", errors="replace"))
+        content = str(result["choices"][0]["message"]["content"])
+        start = content.find("{")
+        if start < 0:
+            raise ValueError("The model did not return a JSON object.")
+        extracted, _end = json.JSONDecoder().raw_decode(content[start:])
+        model_role = str(extracted.get("role") or "").strip()
+        model_org = str(extracted.get("organization") or "").strip()
+        posting_words = set(re.findall(r"\w+", clean.casefold(), flags=re.UNICODE))
+        def supported(value: str) -> bool:
+            words = set(re.findall(r"\w+", value.casefold(), flags=re.UNICODE))
+            return bool(words) and words <= posting_words
+
+        role = model_role if supported(model_role) else fallback_role
+        organization = model_org if supported(model_org) else fallback_org
+        if role and organization:
+            source = "local model" if role == model_role and organization == model_org else "local model + posting fallback"
+            return role, organization, source
+    except (OSError, ValueError, KeyError, IndexError, TypeError, urllib.error.URLError):
+        pass
+    return fallback_role, fallback_org, "posting fallback"
+
+
+def _filename_part(value: str, *, limit: int = 100) -> str:
+    value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", value)
+    value = re.sub(r"\s+", " ", value).strip(" .")
+    value = value[:limit].strip(" .")
+    return value or "Unknown"
+
+
+def archive_tailored_outputs(
+    posting: str,
+    changed: Sequence[str],
+    *,
+    letter_only: bool = False,
+) -> tuple[list[str], str, str, str]:
+    """Move this run's generated files into per-application ``specific`` folders.
+
+    The tailoring agent continues to write its normal working files. This bridge
+    moves only files changed by the just-finished run and rolls back if a move
+    fails, so the next queued run can safely reuse the working paths.
+    """
+    role, organization, identity_source = identify_application(posting)
+    stem = f"{_filename_part(role)} — {_filename_part(organization)}"
+    specs = [
+        (LETTER, SPECIFIC_LETTER_DIR, ""),
+        (LETTER_TEX, SPECIFIC_LETTER_DIR, " (PDF letter)"),
+        (LETTER_PDF, SPECIFIC_PDF_DIR, " (PDF letter)"),
+    ]
+    if not letter_only:
+        specs.extend([
+            (CV_TEX, SPECIFIC_CV_DIR, ""),
+            (CV_PDF, SPECIFIC_PDF_DIR, ""),
+        ])
+
+    changed_paths: set[Path] = set()
+    for item in changed:
+        source = Path(item).expanduser()
+        if not source.is_absolute():
+            source = VAULT_ROOT / source
+        changed_paths.add(source.resolve())
+    selected = [
+        (source, directory, extra)
+        for source, directory, extra in specs
+        if source.resolve() in changed_paths and source.is_file()
+    ]
+    if not selected:
+        raise RuntimeError("Tailoring finished without any changed CV or cover-letter files to file.")
+
+    suffix = 1
+    while True:
+        candidate = stem if suffix == 1 else f"{stem} ({suffix})"
+        destinations = [
+            directory / f"{candidate}{extra}{source.suffix}"
+            for source, directory, extra in selected
+        ]
+        if not any(path.exists() for path in destinations):
+            break
+        suffix += 1
+
+    moved: list[tuple[Path, Path]] = []
+    try:
+        for (source, _directory, _extra), destination in zip(selected, destinations):
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(source), str(destination))
+            moved.append((source, destination))
+    except OSError as exc:
+        for source, destination in reversed(moved):
+            try:
+                source.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(str(destination), str(source))
+            except OSError:
+                pass
+        raise RuntimeError(f"Could not file the tailored outputs: {exc}") from exc
+
+    return [rel(destination) for _source, destination in moved], role, organization, identity_source
 
 
 def rel(path: Path) -> str:

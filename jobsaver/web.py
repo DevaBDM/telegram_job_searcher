@@ -1475,15 +1475,31 @@ def render_review(
   </p>
   <form method="post" action="/job/{_e(row_id)}/run">
     {_hidden_filters(token, view, query, channel, deadline)}
-    <textarea id="posting-input" name="posting" placeholder="paste the full posting here">{_e(posting)}</textarea>
+    <label class="posting-label" for="posting-input">Full job posting</label>
+    <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
     {note_status_controls}
-    <div class="row" style="margin-top:10px">
-      <button class="primary" id="act-a" name="action" value="tailor" formtarget="_blank">Apply — CV + letter (a)</button>
-      <button id="act-l" name="action" value="letter" formtarget="_blank">Letter only (l)</button>
-      <button id="act-j" name="action" value="note" formtarget="_blank">Note only (j)</button>
-      <button name="action" value="check_existing" formtarget="_blank">Check documented (read-only)</button>
-      <button name="action" value="note_applied" formtarget="_blank">Note as applied + include cover letter</button>
-      <button name="action" value="note_update" formtarget="_blank">Update existing note (no letter)</button>
+    <div class="posting-action-groups">
+      <section class="posting-action-group">
+        <span class="posting-group-label">Application documents</span>
+        <div class="posting-action-buttons">
+          <button class="primary" id="act-a" name="action" value="tailor" formtarget="_blank">Tailor CV + cover letter (a)</button>
+          <button id="act-l" name="action" value="letter" formtarget="_blank">Tailor cover letter only (l)</button>
+        </div>
+      </section>
+      <section class="posting-action-group">
+        <span class="posting-group-label">Job notes and status</span>
+        <div class="posting-action-buttons">
+          <button id="act-j" name="action" value="note" formtarget="_blank">Create/update job note (j)</button>
+          <button name="action" value="note_applied" formtarget="_blank">Mark applied + include cover letter</button>
+          <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>
+        </div>
+      </section>
+      <section class="posting-action-group research-group">
+        <span class="posting-group-label">Research</span>
+        <div class="posting-action-buttons">
+          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>
+        </div>
+      </section>
     </div>
   </form>
 </div>
@@ -1633,14 +1649,12 @@ def render_run(
     status = run["status"]
     lines = "\n".join(run["lines"][-400:])
     elapsed = run.get("seconds")
-    if status in {"running", "queued", "awaiting_approval"}:
+    if status in {"running", "queued"}:
         refresh = '<meta http-equiv="refresh" content="2">'
         if status == "running":
             heading = f"Running {_e(run['kind'])}… ({elapsed:.0f}s)" if elapsed else f"Running {_e(run['kind'])}…"
         elif status == "queued":
             heading = f"Queued {_e(run['kind'])} · position {int(run.get('queue_position') or 2)}"
-        else:
-            heading = f"Ready for approval · {_e(run['kind'])}"
         result = ""
     else:
         refresh = ""
@@ -1658,43 +1672,12 @@ def render_run(
         _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id)
         if row_id else _review_query(token, view=view, query=query, channel=channel, deadline=deadline)
     )
-    approval = ""
     cancel = ""
     queue_notice = (
-        '<div class="card">This task is waiting for an earlier approved task to finish. '
-        'It has not started and has not changed any files.</div>'
+        '<div class="card">This task will start automatically when the current task finishes.</div>'
         if status == "queued" else ""
     )
-    if status == "awaiting_approval":
-        affected = list(run.get("affected_files") or [])
-        overwrite_warning = ""
-        preserve_check = ""
-        if affected:
-            files = "".join(f"<li><code>{_e(item)}</code></li>" for item in affected)
-            overwrite_warning = (
-                '<div class="card" style="border-color:#8a6b2e;color:#f2d58a">'
-                '<strong>Current tailored files may be replaced</strong>'
-                '<p>Copy or use any version you still need before continuing:</p>'
-                f'<ul>{files}</ul></div>'
-            )
-            preserve_check = (
-                '<label class="row" style="margin:12px 0">'
-                '<input type="checkbox" name="preserve_existing" value="1" required>'
-                ' I have copied or already used the current files I need to keep.'
-                '</label>'
-            )
-        approval = f"""
-<div class="card">
-  <p>This task is waiting. It will not change any files until you approve it.</p>
-  {overwrite_warning}
-  <form method="post" action="/run/{_e(run['id'])}/approve">
-    {_token_input(token)}
-    {preserve_check}
-    <button class="primary" type="submit">Approve and start</button>
-  </form>
-</div>
-"""
-    if status in {"queued", "awaiting_approval"}:
+    if status == "queued":
         cancel = f'''<form method="post" action="/run/{_e(run["id"])}/cancel" style="margin-top:10px">
   {_token_input(token)}<button class="danger" type="submit">Cancel this queued task</button></form>'''
     elif status == "cancelled":
@@ -1705,7 +1688,6 @@ def render_run(
 <p class="muted"><a href="{back}">← back to the review</a></p>
 <h2 style="font-size:16px;margin:8px 0 12px">{heading}</h2>
 {queue_notice}
-{approval}
 {cancel}
 {result}
 <pre class="log">{_e(lines) or '(no output yet)'}</pre>
@@ -1771,15 +1753,6 @@ class _Run:
                 "queue_position": self.queue_position,
                 "seconds": time.monotonic() - self.started,
             }
-
-
-def _tailoring_outputs(action: str) -> list[Path]:
-    """Master files an approved tailoring action may replace."""
-    if action == "letter":
-        return [pipeline.LETTER]
-    if action == "tailor":
-        return [pipeline.LETTER, pipeline.CV_TEX, pipeline.CV_PDF]
-    return []
 
 
 AGENT_LOCK = threading.Lock()
@@ -2036,6 +2009,8 @@ def _run_agent_locked(
 
         is_note_action = action not in {"tailor", "letter"}
         letter_only = action == "letter"
+        archive_summary = ""
+        archive_error = ""
         if action in ("tailor", "letter"):
             if key:
                 pipeline.record(
@@ -2044,6 +2019,20 @@ def _run_agent_locked(
                     tailored_at=pipeline.now_iso(),
                 )
             outcome = pipeline.tailor(path, letter_only=letter_only)
+            if outcome.ok:
+                try:
+                    filed, role, organization, identity_source = pipeline.archive_tailored_outputs(
+                        pipeline.read_posting(path),
+                        outcome.changed,
+                        letter_only=letter_only,
+                    )
+                    outcome.changed = filed
+                    archive_summary = f" · filed as {role} — {organization} ({identity_source})"
+                    pipeline.safe_print(f"  application files: {archive_summary.lstrip(' ·')}")
+                except Exception as exc:  # noqa: BLE001 - report filing errors without losing the agent output
+                    archive_error = str(exc)
+                    run.error = archive_error
+                    pipeline.safe_print(f"[!!] Could not file tailored outputs: {archive_error}")
             if outcome.ok and key:
                 pipeline.record(key, artifacts=outcome.changed)
         else:
@@ -2075,9 +2064,11 @@ def _run_agent_locked(
                     store.clear_focus(row["chat_id"], row["message_id"])
                 pipeline.safe_print("  archived: applied jobs are removed from the active review list")
 
-        operation_ok = note_success if is_note_action else outcome.ok
+        operation_ok = note_success if is_note_action else outcome.ok and not archive_error
         run.ok = operation_ok
-        run.summary = outcome.summary()
+        run.summary = outcome.summary() + archive_summary
+        if archive_error:
+            run.summary = f"Tailoring finished, but the generated files could not be filed: {archive_error}"
         if is_note_action and not operation_ok:
             run.summary = (
                 f"{outcome.agent}: failed (exit {outcome.exit_code}) in {outcome.seconds:.0f}s"
@@ -2127,21 +2118,43 @@ class ReviewServer(ThreadingHTTPServer):
         self.telegram_text_lock = threading.Lock()
 
 
-def _promote_write_queue_locked(server: ReviewServer) -> None:
-    """Make only the first waiting write task eligible for approval."""
+def _promote_write_queue_locked(
+    server: ReviewServer,
+) -> tuple[_Run, Mapping[str, Any]] | None:
+    """Claim the next queued write task when no writer is running."""
     if server.active_write_run:
         for position, run_id in enumerate(server.write_queue, 1):
             run = server.runs.get(run_id)
             if run is not None:
                 run.queue_position = position + 1
                 run.status = "queued"
-        return
-    for position, run_id in enumerate(server.write_queue, 1):
+        return None
+    while server.write_queue:
+        run_id = server.write_queue.pop(0)
         run = server.runs.get(run_id)
-        if run is None:
+        if run is None or run.task is None:
             continue
-        run.queue_position = position
-        run.status = "awaiting_approval" if position == 1 else "queued"
+        server.active_write_run = run_id
+        run.queue_position = 0
+        run.started = time.monotonic()
+        run.status = "running"
+        for position, pending_id in enumerate(server.write_queue, 1):
+            pending = server.runs.get(pending_id)
+            if pending is not None:
+                pending.queue_position = position + 1
+                pending.status = "queued"
+        return run, run.task
+    return None
+
+
+def _start_queued_agent(server: ReviewServer, run: _Run, task: Mapping[str, Any]) -> None:
+    action = str(task.get("action") or "queued")
+    threading.Thread(
+        target=_run_queued_agent,
+        args=(server, server.config, run, task),
+        daemon=True,
+        name=f"jobsaver-queued-{action}-{run.id}",
+    ).start()
 
 
 def _run_queued_agent(
@@ -2157,7 +2170,9 @@ def _run_queued_agent(
         with server.runs_lock:
             if server.active_write_run == run.id:
                 server.active_write_run = None
-            _promote_write_queue_locked(server)
+            next_task = _promote_write_queue_locked(server)
+        if next_task is not None:
+            _start_queued_agent(server, *next_task)
 
 
 class ReviewHandler(BaseHTTPRequestHandler):
@@ -2288,8 +2303,6 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._start_fetch(token)
             elif method == "GET" and path.startswith("/run/"):
                 self._show_run(path, token)
-            elif method == "POST" and path.startswith("/run/") and path.endswith("/approve"):
-                self._approve_queued_run(path, form, token)
             elif method == "POST" and path.startswith("/run/") and path.endswith("/cancel"):
                 self._cancel_queued_run(path, token)
             else:
@@ -2316,43 +2329,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with self.server.runs_lock:
             self.server.runs[run.id] = run
             self.server.write_queue.append(run.id)
-            _promote_write_queue_locked(self.server)
-
-    def _approve_queued_run(self, path: str, form: Mapping[str, str], token: str) -> None:
-        run_id = path[len("/run/") : -len("/approve")]
-        with self.server.runs_lock:
-            run = self.server.runs.get(run_id)
-            task = run.task if run is not None else None
-        if run is None or task is None:
-            self._error_page(404, "That queued task is no longer available.", token)
-            return
-        action = str(task.get("action") or "")
-        affected = _tailoring_outputs(action)
-        existing = [pipeline.rel(item) for item in affected if item.is_file()]
-        if existing and form.get("preserve_existing") != "1":
-            self._error_page(400, "Confirm that you have saved or used the current tailored files before replacing them.", token)
-            return
-        with self.server.runs_lock:
-            if (
-                self.server.active_write_run is not None
-                or run_id not in self.server.write_queue
-                or run.status != "awaiting_approval"
-                or self.server.write_queue[0] != run_id
-            ):
-                self._error_page(409, "This task is not currently ready for approval.", token)
-                return
-            self.server.write_queue.remove(run_id)
-            self.server.active_write_run = run_id
-            run.started = time.monotonic()
-            run.status = "running"
-            _promote_write_queue_locked(self.server)
-        threading.Thread(
-            target=_run_queued_agent,
-            args=(self.server, self.server.config, run, task),
-            daemon=True,
-            name=f"jobsaver-queued-{action}",
-        ).start()
-        self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
+            next_task = _promote_write_queue_locked(self.server)
+        if next_task is not None:
+            _start_queued_agent(self.server, *next_task)
 
     def _cancel_queued_run(self, path: str, token: str) -> None:
         run_id = path[len("/run/") : -len("/cancel")]
@@ -2366,7 +2345,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 return
             self.server.write_queue.remove(run_id)
             run.status = "cancelled"
-            _promote_write_queue_locked(self.server)
+            next_task = _promote_write_queue_locked(self.server)
+        if next_task is not None:
+            _start_queued_agent(self.server, *next_task)
         self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
 
     def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:
@@ -3111,11 +3092,6 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._error_page(404, "That run is not in this session.", token)
             return
         snapshot = run.snapshot()
-        if snapshot["status"] == "awaiting_approval" and run.task is not None:
-            action = str(run.task.get("action") or "")
-            snapshot["affected_files"] = [
-                pipeline.rel(item) for item in _tailoring_outputs(action) if item.is_file()
-            ]
         self._send(
             200,
             render_run(
