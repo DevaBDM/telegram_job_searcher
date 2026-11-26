@@ -79,6 +79,14 @@ SPECIFIC_LETTER_DIR = CAREER_DIR / "documents" / "CoverLetters" / "specific"
 SPECIFIC_PDF_DIR = CAREER_DIR / "documents" / "pdf" / "specific"
 
 DEFAULT_ENDPOINT = "http://127.0.0.1:1234/v1"
+GENERIC_ROLE_NAMES = {
+    "job summary", "job description", "job vacancy", "vacancy announcement",
+    "job opening", "career opportunity", "position summary", "role summary",
+}
+GENERIC_ORGANIZATION_NAMES = {
+    "unknown", "unknown organization", "unknown employer", "not specified",
+    "n/a", "none", "organization", "company",
+}
 
 _EOF_LINES = {"EOF", ":END", "###END", "---END---"}
 
@@ -272,7 +280,36 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
         elif employer and not organization:
             organization = employer.group(1).strip()
     if not role:
-        role = first_line(text)
+        # Many sources prepend a generic heading such as "Job Summary" and
+        # put the actual role in the first sentence instead of a title field.
+        intro = re.search(
+            r"\b(?:seeking|hiring|recruiting|looking for)\b[^.\n]{0,140}?"
+            r"\b([A-Z][A-Za-z0-9/&()+'.-]*(?:\s+[A-Z][A-Za-z0-9/&()+'.-]*){0,5})"
+            r"\s+to\s+(?:join|work|fill|support)\b",
+            text,
+        )
+        if intro:
+            role = intro.group(1).strip()
+    if not organization:
+        # Company names are often mentioned as the employer's app or service
+        # even when a scraped post has no explicit Company: label.
+        brand = re.search(
+            r"\b(?:the\s+)?([A-Z][A-Za-z0-9&.'’-]{1,40})\s+mobile\s+app\b|"
+            r"\b([A-Z][A-Za-z0-9&.'’-]{1,40})(?:'s|’s)\s+"
+            r"(?:mobile\s+)?(?:app|brand|service|operations)\b",
+            text,
+        )
+        if brand:
+            organization = next((part for part in brand.groups() if part), "")
+    if not role:
+        role = next(
+            (
+                line.strip().lstrip("#*-• ").strip()
+                for line in text.splitlines()
+                if line.strip() and line.strip().casefold() not in GENERIC_ROLE_NAMES
+            ),
+            "Unknown role",
+        )
     return role, organization or "Unknown organization"
 
 
@@ -324,15 +361,37 @@ def identify_application(posting: str, *, timeout: float = 25.0) -> tuple[str, s
         extracted, _end = json.JSONDecoder().raw_decode(content[start:])
         model_role = str(extracted.get("role") or "").strip()
         model_org = str(extracted.get("organization") or "").strip()
-        posting_words = set(re.findall(r"\w+", clean.casefold(), flags=re.UNICODE))
+        def normalize_token(token: str) -> str:
+            token = token.casefold()
+            if len(token) > 4 and token.endswith("ies"):
+                return token[:-3] + "y"
+            if len(token) > 3 and token.endswith("s") and not token.endswith("ss"):
+                return token[:-1]
+            return token
+
+        posting_words = {
+            normalize_token(word)
+            for word in re.findall(r"\w+", clean, flags=re.UNICODE)
+        }
         def supported(value: str) -> bool:
-            words = set(re.findall(r"\w+", value.casefold(), flags=re.UNICODE))
+            words = {
+                normalize_token(word)
+                for word in re.findall(r"\w+", value, flags=re.UNICODE)
+            }
             return bool(words) and words <= posting_words
 
-        role = model_role if supported(model_role) else fallback_role
-        organization = model_org if supported(model_org) else fallback_org
+        valid_model_role = (
+            supported(model_role)
+            and model_role.casefold().strip(" .:-") not in GENERIC_ROLE_NAMES
+        )
+        valid_model_org = (
+            supported(model_org)
+            and model_org.casefold().strip(" .:-") not in GENERIC_ORGANIZATION_NAMES
+        )
+        role = model_role if valid_model_role else fallback_role
+        organization = model_org if valid_model_org else fallback_org
         if role and organization:
-            source = "local model" if role == model_role and organization == model_org else "local model + posting fallback"
+            source = "local model" if valid_model_role and valid_model_org else "local model + posting fallback"
             return role, organization, source
     except (OSError, ValueError, KeyError, IndexError, TypeError, urllib.error.URLError):
         pass
