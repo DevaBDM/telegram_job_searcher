@@ -42,9 +42,12 @@ from collections import Counter, defaultdict
 import ipaddress
 import json
 import logging
+import os
 import re
 import secrets
+import shutil
 import socket
+import subprocess
 import threading
 import time
 import unicodedata
@@ -130,8 +133,12 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
 .filter-actions .btn { min-height: 36px; display: inline-flex; align-items: center; }
 .filter-actions .btn.active-filter { background: #1f6feb; border-color: #5595ff; color: #fff;
   box-shadow: 0 0 0 2px rgb(31 111 235 / 20%); font-weight: 650; }
+.filter-actions .btn.disabled { opacity: .5; cursor: default; }
 .filter-actions .btn.clear-filter { color: #c4ccd5; background: #20242a; }
 .filter-actions .btn.clear-filter:hover { background: #303741; }
+.artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.artifact-item code { overflow-wrap: anywhere; }
+.artifact-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 input[type=search], select, textarea {
   background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
   border-radius: 6px; padding: 7px 10px; font: inherit; }
@@ -670,6 +677,96 @@ def _similarity_text(row: Any) -> str:
     return " ".join(re.findall(r"[\w]+", text, flags=re.UNICODE))
 
 
+_TITLE_LABEL = re.compile(
+    r"^(?:job\s+title|position(?:\s+title)?|vacancy|role)\s*[:：-]\s*",
+    re.IGNORECASE,
+)
+_TITLE_NOISE = re.compile(
+    r"\b(?:junior|senior|entry[- ]level|mid[- ]level|level\s*\w+|grade\s*\w+|"
+    r"i{1,3}|iv|v|vi{0,3}|\d+)\b",
+    re.IGNORECASE,
+)
+_GENERIC_TITLE = re.compile(
+    r"^(?:job|job vacancy|vacancy|career opportunity|we are hiring|hiring|"
+    r"now hiring|multiple positions|various positions|job announcement)$",
+    re.IGNORECASE,
+)
+
+
+def _post_title(row: Any) -> str:
+    """Extract a likely role title from common Telegram post layouts."""
+    raw = str(_value(row, "post_text", "") or "")
+    lines = [re.sub(r"\s+", " ", line).strip(" -*_#\t") for line in raw.splitlines()]
+    lines = [line for line in lines if line]
+    # Explicit labels are more reliable than a decorative/generic first line.
+    candidates: list[str] = []
+    for line in lines[:20]:
+        cleaned = _TITLE_LABEL.sub("", line).strip()
+        if cleaned != line or re.match(r"^(?:job\s+title|position(?:\s+title)?|role)\b", line, re.I):
+            candidates.append(cleaned)
+    candidates.extend(lines[:8])
+    for line in candidates:
+        line = re.sub(r"https?://\S+", "", line).strip(" -*_#|\t")
+        line = re.split(r"\s+(?:at|@)\s+", line, maxsplit=1, flags=re.IGNORECASE)[0]
+        line = re.sub(r"\s*\([^)]*\)\s*$", "", line).strip()
+        line = _TITLE_LABEL.sub("", line).strip(" -*_#|\t")
+        if not line or len(line) > 100 or _GENERIC_TITLE.fullmatch(line):
+            continue
+        if re.search(r"\b(?:deadline|location|salary|category|requirements|description|"
+                     r"job type|application|how to apply|posted|vacancies)\b", line, re.I):
+            continue
+        if len(re.findall(r"[\w]+", line)) > 12:
+            continue
+        return line
+    return ""
+
+
+def _normalized_title(title: str) -> str:
+    title = unicodedata.normalize("NFKC", title).casefold()
+    title = _TITLE_NOISE.sub(" ", title)
+    return " ".join(re.findall(r"[\w]+", title, flags=re.UNICODE))
+
+
+def _post_level(row: Any) -> str:
+    raw = str(_value(row, "post_text", "") or "")
+    title = _post_title(row)
+    for label, pattern in (
+        ("junior", r"\b(?:junior|entry[- ]level|graduate|fresh graduate)\b"),
+        ("mid", r"\b(?:mid[- ]level|intermediate)\b"),
+        ("senior", r"\b(?:senior|lead|principal)\b"),
+    ):
+        if re.search(pattern, title, re.I):
+            return label
+    career = re.search(r"(?:career\s+)?level\s*[:：-]\s*([^\n]+)", raw, re.I)
+    if career:
+        value = career.group(1)
+        for label, pattern in (
+            ("junior", r"\b(?:junior|entry[- ]level|graduate)\b"),
+            ("mid", r"\b(?:mid[- ]level|intermediate)\b"),
+            ("senior", r"\b(?:senior|lead|principal)\b"),
+        ):
+            if re.search(pattern, value, re.I):
+                return label
+    return ""
+
+
+def _titles_compatible(left: Any, right: Any) -> bool:
+    """Don't collapse different roles just because their employer reused a template."""
+    left_title = _normalized_title(_post_title(left))
+    right_title = _normalized_title(_post_title(right))
+    # Some channels publish only a digest heading. In that case retain the
+    # established content-based behavior; a specific pair of titles must agree.
+    if not left_title or not right_title:
+        return True
+    left_level = _post_level(left)
+    right_level = _post_level(right)
+    if left_level and right_level and left_level != right_level:
+        return False
+    if left_title == right_title:
+        return True
+    return _text_ratio(left_title, right_title) >= 82.0
+
+
 def _post_similarity_detail(left: str, right: str) -> tuple[float, bool]:
     """Return the similarity and whether a long digest contains the short post."""
     if not left or not right:
@@ -703,8 +800,8 @@ def _preferred_post(row: Any, text: str | None = None) -> tuple[int, int, float,
 
 
 def _similarity_groups(rows: list[Any]) -> list[list[dict[str, Any]]]:
-    """Group posts over 80% alike (or a close standalone post inside a digest)."""
-    threshold = 80.0
+    """Group posts at least 90% alike, with compatible titles."""
+    threshold = 90.0
     prepared = [(dict(row), _similarity_text(row)) for row in rows]
     if len(prepared) < 2:
         return [[item[0]] for item in prepared]
@@ -767,7 +864,7 @@ def _similarity_groups(rows: list[Any]) -> list[list[dict[str, Any]]]:
                 group, key=lambda item: _preferred_post(item[0], item[1])
             )
             similarity, contained = _post_similarity_detail(candidate_text, primary_text)
-            if similarity > threshold:
+            if similarity >= threshold and _titles_compatible(candidate, primary):
                 matched_group = group_index
                 if contained:
                     contained_items[group_index][id(primary)] = (primary, primary_text)
@@ -1012,9 +1109,22 @@ def render_review(
     focus_class = active_tab if view == "focus" or focus_due_count else normal_tab
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
     after_tomorrow = (date.fromisoformat(today) + timedelta(days=2)).isoformat()
+    next_deadline = ""
+    if deadline:
+        try:
+            next_deadline = (date.fromisoformat(deadline) + timedelta(days=1)).isoformat()
+        except ValueError:
+            next_deadline = ""
     today_class = "btn active-filter" if deadline == today else "btn"
     tomorrow_class = "btn active-filter" if deadline == tomorrow else "btn"
     after_tomorrow_class = "btn active-filter" if deadline == after_tomorrow else "btn"
+    next_deadline_control = (
+        f'<a class="btn" title="Show jobs due the day after {_e(deadline)}" '
+        f'href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=next_deadline))}">'
+        'Next day →</a>'
+        if next_deadline else
+        '<span class="btn disabled" aria-disabled="true" title="Choose a deadline date first">Next day →</span>'
+    )
     tabs = (
         f'<a class="{active_tab if view == "active" else normal_tab}" href="{_e(base_active)}">Active</a> '
         f'<a class="{active_tab if view == "archive" else normal_tab}" href="{_e(base_archive)}">Archive ({total_archived})</a> '
@@ -1056,6 +1166,7 @@ def render_review(
         <a class="{today_class}" aria-current="{'date' if deadline == today else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today))}">Today</a>
         <a class="{tomorrow_class}" aria-current="{'date' if deadline == tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=tomorrow))}">Tomorrow</a>
         <a class="{after_tomorrow_class}" aria-current="{'date' if deadline == after_tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=after_tomorrow))}">After tomorrow</a>
+        {next_deadline_control}
       </div>
     </div>
     <div class="filter-group" aria-label="Clear filters">
@@ -1121,7 +1232,8 @@ def render_review(
     if view == "similar":
         similar_info = (
             '<div class="card"><strong>Hidden similar posts</strong><p class="sub">'
-            'Posts are grouped when their text is over 80% similar. Deadline dates and links are ignored. '
+            'Posts are grouped when their text is at least 90% similar and their job titles are compatible. '
+            'Deadline dates and links are ignored. '
             'A standalone post can also match a copy inside a long multi-job digest; standalone posts are kept first. '
             'Use “Keep separate in Active” if two similar posts are actually different jobs.</p></div>'
         )
@@ -1316,7 +1428,9 @@ def render_review(
 
     artifacts = ""
     if entry.get("artifacts"):
-        items = "".join(f"<li><code>{_e(item)}</code></li>" for item in entry["artifacts"])
+        items = _artifact_action_items(
+            entry["artifacts"], token, f"/job/{_e(_value(row, 'id'))}/open-artifact"
+        )
         artifacts = f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
 
     posted = _day(_value(row, "message_date")) or "unknown"
@@ -1662,10 +1776,11 @@ def render_run(
         color = "#a6e3b8" if run.get("ok") else "#ffb4b4"
         summary = run.get("summary") or ""
         changed = run.get("changed") or []
-        items = "".join(f"<li><code>{_e(item)}</code></li>" for item in changed)
+        run_id = _e(run.get("id") or "")
+        items = _artifact_action_items(changed, token, f"/run/{run_id}/open")
         result = (
             f'<div class="card" style="border-color:{color};color:{color}">{_e(summary)}</div>'
-            + (f'<div class="card"><strong>Files written or changed</strong><ul>{items}</ul></div>' if items else "")
+            + (f'<div class="card"><strong>Files written or changed</strong><ul class="artifact-list">{items}</ul></div>' if items else "")
         )
 
     back = (
@@ -1703,6 +1818,31 @@ def render_message(title: str, text: str, *, token: str, status: str = "ok") -> 
         f'<p><a class="btn" href="/?{urlencode({"t": token})}">Back to the review</a></p></div>'
     )
     return _layout(title, body, token=token)
+
+
+def _artifact_open_label(path: str) -> str:
+    suffix = Path(path).suffix.casefold()
+    return {
+        ".pdf": "Open with default app",
+        ".md": "Open in Obsidian",
+        ".tex": "Open in nvim",
+    }.get(suffix, "Open file")
+
+
+def _artifact_action_items(paths: list[str], token: str, endpoint: str) -> str:
+    return "".join(
+        f'<li class="artifact-item"><code>{_e(item)}</code><div class="artifact-actions">'
+        f'<form method="post" action="{endpoint}">{_token_input(token)}'
+        f'<input type="hidden" name="path" value="{_e(item)}">'
+        '<input type="hidden" name="action" value="file">'
+        f'<button type="submit">{_artifact_open_label(str(item))}</button></form>'
+        f'<form method="post" action="{endpoint}">{_token_input(token)}'
+        f'<input type="hidden" name="path" value="{_e(item)}">'
+        '<input type="hidden" name="action" value="folder">'
+        '<button type="submit">Open folder</button></form>'
+        '</div></li>'
+        for item in paths
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -2025,6 +2165,7 @@ def _run_agent_locked(
                         pipeline.read_posting(path),
                         outcome.changed,
                         letter_only=letter_only,
+                        identity_context=str(_value(row, "post_text", "") or ""),
                     )
                     outcome.changed = filed
                     archive_summary = f" · filed as {role} — {organization} ({identity_source})"
@@ -2037,9 +2178,18 @@ def _run_agent_locked(
                 pipeline.record(key, artifacts=outcome.changed)
         else:
             applied = action == "note_applied"
+            cover_letter_file = ""
+            if applied:
+                cover_letter_file = pipeline.application_cover_letter(entry) or ""
+                if not cover_letter_file:
+                    raise RuntimeError(
+                        "No job-specific tailored cover letter is saved for this posting. "
+                        "Tailor its letter first; nothing was marked applied."
+                    )
             outcome = pipeline.note(
                 path,
                 applied=applied,
+                cover_letter_file=cover_letter_file,
                 update=(action == "note_update"),
                 update_if_exists=action in {"note", "note_applied"},
                 status=status,
@@ -2289,6 +2439,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._cleanup_overdue(form, token)
             elif method == "POST" and path.startswith("/analysis/item/") and path.endswith("/action"):
                 self._analysis_item_action(path, form, token)
+            elif method == "POST" and path.startswith("/job/") and path.endswith("/open-artifact"):
+                self._open_saved_artifact(path, form, token)
             elif method == "GET" and path.startswith("/job/") and path.endswith("/text"):
                 self._post_text_status(path, token)
             elif method == "GET" and path.startswith("/job/"):
@@ -2303,6 +2455,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._start_fetch(token)
             elif method == "GET" and path.startswith("/run/"):
                 self._show_run(path, token)
+            elif method == "POST" and path.startswith("/run/") and path.endswith("/open"):
+                self._open_run_artifact(path, form, token)
             elif method == "POST" and path.startswith("/run/") and path.endswith("/cancel"):
                 self._cancel_queued_run(path, token)
             else:
@@ -3100,6 +3254,95 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 deadline=run.deadline,
             ),
         )
+
+    def _open_run_artifact(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Open a file from this completed run in Obsidian or its folder in Explorer."""
+        run_id = path[len("/run/") : -len("/open")]
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+        if run is None or run.status in {"running", "queued"}:
+            self._error_page(404, "That finished run is not available.", token)
+            return
+
+        relative = form.get("path", "")
+        action = form.get("action", "")
+        if not relative or relative not in run.changed or action not in {"file", "folder"}:
+            self._error_page(400, "Choose a file produced by this run.", token)
+            return
+
+        target = self._resolve_artifact_path(relative, token)
+        if target is None:
+            return
+        if not self._launch_artifact(target, action, token):
+            return
+        self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
+
+    def _open_saved_artifact(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Open a saved artifact listed in this job's Last run produced section."""
+        row_id = path[len("/job/") : -len("/open-artifact")]
+        row = self._row(row_id)
+        if row is None:
+            self._error_page(404, "That saved job is no longer available.", token)
+            return
+        entry = pipeline.entry_for(pipeline.state_key(row))
+        relative = form.get("path", "")
+        action = form.get("action", "")
+        if not relative or relative not in (entry.get("artifacts") or []) or action not in {"file", "folder"}:
+            self._error_page(400, "Choose a file listed under Last run produced.", token)
+            return
+        target = self._resolve_artifact_path(relative, token)
+        if target is None:
+            return
+        if not self._launch_artifact(target, action, token):
+            return
+        self._redirect(f"/job/{quote(row_id)}?t={quote(token)}")
+
+    def _resolve_artifact_path(self, relative: str, token: str) -> Path | None:
+        candidate = Path(relative).expanduser()
+        if not candidate.is_absolute():
+            candidate = pipeline.VAULT_ROOT / candidate
+        try:
+            target = candidate.resolve(strict=True)
+        except OSError:
+            self._error_page(404, "That file no longer exists.", token)
+            return None
+        vault_root = pipeline.VAULT_ROOT.resolve()
+        if vault_root not in target.parents or not target.is_file():
+            self._error_page(400, "That file is outside the vault or is not a file.", token)
+            return None
+        return target
+
+    def _launch_artifact(self, target: Path, action: str, token: str) -> bool:
+        if action == "folder":
+            folder = str(target.parent)
+            if hasattr(os, "startfile"):
+                os.startfile(folder)
+            elif not webbrowser.open(target.parent.as_uri(), new=1):
+                self._error_page(500, "Could not open the containing folder.", token)
+                return False
+            return True
+        if action == "file":
+            suffix = target.suffix.casefold()
+            if suffix == ".md":
+                uri = "obsidian://open?path=" + quote(target.as_posix(), safe="/:") + "&paneType=tab"
+                if not webbrowser.open(uri, new=1):
+                    self._error_page(500, "Could not open the file in Obsidian.", token)
+                    return
+            elif suffix == ".tex":
+                nvim = shutil.which("nvim")
+                if not nvim:
+                    self._error_page(500, "Neovim (nvim) was not found on PATH.", token)
+                    return
+                flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0) if os.name == "nt" else 0
+                subprocess.Popen([nvim, "--", str(target)], creationflags=flags)
+            elif suffix == ".pdf" and hasattr(os, "startfile"):
+                os.startfile(str(target))
+            else:
+                if not webbrowser.open(target.as_uri(), new=1):
+                    self._error_page(500, "Could not open the file with its default app.", token)
+                    return False
+            return True
+        return False
 
 
 # --------------------------------------------------------------------------- #

@@ -495,12 +495,13 @@ hidden and already trashed jobs are left alone. Trashed jobs can be restored fro
 the Trash tab.
 The review filter includes a calendar deadline picker and quick **Today**,
 **Tomorrow**, and **After Tomorrow** links.
-Active posts whose content is more than 80% similar are consolidated into one
-representative. Deadline dates and links do not count against similarity. A
-standalone post can be grouped with the same job inside a longer digest; the
-standalone version is preferred. The **Similar hidden** tab keeps every grouped
-post available for inspection. Use **Keep separate in Active** when two posts
-are similar but describe different jobs; this exception is stored with the job.
+Active posts whose content is at least 90% similar and whose job titles are
+compatible are consolidated into one representative. Deadline dates and links
+do not count against similarity. A standalone post can be grouped with the same
+job inside a longer digest; the standalone version is preferred. The **Similar
+hidden** tab keeps every grouped post available for inspection. Use **Keep
+separate in Active** when two posts are similar but describe different jobs;
+this exception is stored with the job.
 Tailoring, letter, and note actions enter a one-at-a-time queue and open their
 status in a new browser tab, leaving the review page available. Queued tasks
 start automatically when the current task finishes. After tailoring, JobSaver
@@ -517,6 +518,9 @@ the review card in place, keeping the current scroll position. The note form
 lets you choose a status from the job-note template and an application date.
 Selecting `applied` moves the saved post to Archive so it leaves the active
 review list. Adding a cover letter remains a separate explicit action.
+When you mark a job applied with its cover letter, JobSaver passes the exact
+tailored Markdown letter saved for that posting. If no matching letter was
+saved, the action stops before creating an applied note.
 
 Open **Rule analysis** in the web header to inspect scanned posts by Included,
 Excluded, or Unmatched result. The audit stores the original post text, every

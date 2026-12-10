@@ -81,7 +81,9 @@ SPECIFIC_PDF_DIR = CAREER_DIR / "documents" / "pdf" / "specific"
 DEFAULT_ENDPOINT = "http://127.0.0.1:1234/v1"
 GENERIC_ROLE_NAMES = {
     "job summary", "job description", "job vacancy", "vacancy announcement",
-    "job opening", "career opportunity", "position summary", "role summary",
+    "job opening", "job category", "career opportunity", "position summary", "role summary",
+    "engineering", "electrical engineering", "computer science", "information technology",
+    "unknown role",
 }
 GENERIC_ORGANIZATION_NAMES = {
     "unknown", "unknown organization", "unknown employer", "not specified",
@@ -267,6 +269,14 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
         cleaned = line.strip().lstrip("#*-• ").strip()
         if not cleaned:
             continue
+        if re.match(
+            r"(?i)^(?:job\s+category|education\s+level|field\s+of\s+study|"
+            r"minimum\s+experience|minimum\s+gpa|coc\s+required|employment\s+type|"
+            r"grade|salary\s+range|quantity|opening\s+date|closing\s+date|"
+            r"description|competency)\s*:?",
+            cleaned,
+        ):
+            continue
         title = re.match(
             r"(?i)^(?:job\s+title|position\s+title|position|role|vacancy|title)\s*[:\-]\s*(.+)$",
             cleaned,
@@ -291,6 +301,17 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
         if intro:
             role = intro.group(1).strip()
     if not organization:
+        # Distinguish the actual hiring subsidiary from a parent or posting
+        # company, e.g. "Our sister company, Asku PLC, is seeking...".
+        employer = re.search(
+            r"(?i)\b(?:sister\s+company|subsidiary|affiliate)\s*[, :]\s*"
+            r"([A-Z][A-Za-z0-9&.'’-]*(?:\s+[A-Z][A-Za-z0-9&.'’-]*){0,5})\s*[, ]+"
+            r"(?:is|are)\s+(?:seeking|hiring|recruiting|looking\s+for)\b",
+            text,
+        )
+        if employer:
+            organization = employer.group(1).strip(" ,")
+    if not organization:
         # Company names are often mentioned as the employer's app or service
         # even when a scraped post has no explicit Company: label.
         brand = re.search(
@@ -301,7 +322,20 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
         )
         if brand:
             organization = next((part for part in brand.groups() if part), "")
-    if not role:
+    if not organization:
+        # Some job channels identify the employer only with a descriptive
+        # hashtag, such as #ethiopian_construction_works_corporation.
+        for hashtag in re.findall(r"#([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)", text):
+            words = hashtag.replace("_", " ").split()
+            if words[-1].casefold() in {
+                "corporation", "corp", "plc", "company", "enterprise", "foundation",
+                "bank", "university", "hospital", "agency", "institute", "group",
+                "trading", "manufacturing", "industries", "industry", "authority",
+            }:
+                organization = " ".join(word.capitalize() for word in words)
+                break
+    structured_summary = bool(re.search(r"(?im)^\s*job\s+category\s*:?\s*$", text))
+    if not role and not structured_summary:
         role = next(
             (
                 line.strip().lstrip("#*-• ").strip()
@@ -313,7 +347,9 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
     return role, organization or "Unknown organization"
 
 
-def identify_application(posting: str, *, timeout: float = 25.0) -> tuple[str, str, str]:
+def identify_application(
+    posting: str, *, identity_context: str = "", timeout: float = 25.0
+) -> tuple[str, str, str]:
     """Use the configured local model to extract an exact role and employer.
 
     The fallback reads conventional labelled lines and the posting's first line;
@@ -321,6 +357,18 @@ def identify_application(posting: str, *, timeout: float = 25.0) -> tuple[str, s
     """
     clean = _posting_without_provenance(posting)
     fallback_role, fallback_org = _fallback_application_identity(clean)
+    context = _posting_without_provenance(identity_context) if identity_context.strip() else ""
+    context_role, context_org = _fallback_application_identity(context) if context else ("", "")
+    if (
+        not fallback_role
+        or fallback_role.casefold().strip(" .:-") in GENERIC_ROLE_NAMES
+    ) and context_role:
+        fallback_role = context_role
+    if (
+        not fallback_org
+        or fallback_org.casefold().strip(" .:-") in GENERIC_ORGANIZATION_NAMES
+    ) and context_org:
+        fallback_org = context_org
     endpoint = os.environ.get("LLAMA_SERVER_URL", DEFAULT_ENDPOINT).rstrip("/")
     model = os.environ.get("LLAMA_SERVER_MODEL", "local")
     api_key = os.environ.get("LLAMA_SERVER_API_KEY", "")
@@ -339,7 +387,14 @@ def identify_application(posting: str, *, timeout: float = 25.0) -> tuple[str, s
                     "the posting identifies it as the hiring organization. Never invent details."
                 ),
             },
-            {"role": "user", "content": clean[:24000]},
+            {
+                "role": "user",
+                "content": (
+                    clean[:16000]
+                    + ("\n\nOriginal saved Telegram post for title/employer identification:\n" + context[:8000]
+                       if context else "")
+                ),
+            },
         ],
     }
     headers = {"Content-Type": "application/json"}
@@ -410,6 +465,7 @@ def archive_tailored_outputs(
     changed: Sequence[str],
     *,
     letter_only: bool = False,
+    identity_context: str = "",
 ) -> tuple[list[str], str, str, str]:
     """Move this run's generated files into per-application ``specific`` folders.
 
@@ -417,7 +473,9 @@ def archive_tailored_outputs(
     moves only files changed by the just-finished run and rolls back if a move
     fails, so the next queued run can safely reuse the working paths.
     """
-    role, organization, identity_source = identify_application(posting)
+    role, organization, identity_source = identify_application(
+        posting, identity_context=identity_context
+    )
     stem = f"{_filename_part(role)} — {_filename_part(organization)}"
     specs = [
         (LETTER, SPECIFIC_LETTER_DIR, ""),
@@ -633,6 +691,7 @@ def note(
     posting: Path,
     *,
     applied: bool = False,
+    cover_letter_file: str = "",
     today: str | None = None,
     update: bool = False,
     update_if_exists: bool = False,
@@ -642,9 +701,9 @@ def note(
 ) -> RunOutcome:
     """Run ``agent_jobnote/run.py``.
 
-    ``applied=True`` passes ``--cover-letter``: the agent copies the current
-    master letter into the note and records ``status: applied`` with the
-    submission date.  Only use it when the letter was actually sent.
+    ``applied=True`` passes ``--cover-letter``: the agent copies the selected
+    letter into the note and records ``status: applied`` with the submission date.
+    Only use it when the letter was actually sent.
 
     ``update=True`` passes ``--update``: the agent may rewrite the note that
     already covers this posting instead of refusing with ``EXISTS``.
@@ -655,6 +714,8 @@ def note(
     command = [python_executable(), "run.py", "--posting", str(posting)]
     if applied:
         command.append("--cover-letter")
+        if cover_letter_file:
+            command.extend(["--cover-letter-file", cover_letter_file])
     if update:
         command.append("--update")
     if update_if_exists:
@@ -813,6 +874,26 @@ def record(key: str, **fields: Any) -> dict[str, dict[str, Any]]:
 
 def entry_for(key: str) -> dict[str, Any]:
     return load_state().get(key) or {}
+
+
+def application_cover_letter(entry: Mapping[str, Any]) -> str | None:
+    """Return this job's filed Markdown cover letter, never another job's letter."""
+    for artifact in entry.get("artifacts", []) or []:
+        candidate = Path(str(artifact)).expanduser()
+        if candidate.suffix.casefold() != ".md":
+            continue
+        normalized = candidate.as_posix().replace("\\", "/").casefold()
+        if "/documents/coverletters/specific/" not in f"/{normalized.strip('/')}".replace("\\", "/"):
+            continue
+        if not candidate.is_absolute():
+            candidate = VAULT_ROOT / candidate
+        try:
+            candidate.resolve().relative_to(VAULT_ROOT.resolve())
+        except ValueError:
+            continue
+        if candidate.is_file():
+            return rel(candidate)
+    return None
 
 
 def badge(entry: Mapping[str, Any]) -> str:
