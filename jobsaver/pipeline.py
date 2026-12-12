@@ -87,8 +87,16 @@ GENERIC_ROLE_NAMES = {
 }
 GENERIC_ORGANIZATION_NAMES = {
     "unknown", "unknown organization", "unknown employer", "not specified",
-    "n/a", "none", "organization", "company",
+    "n/a", "none", "organization", "company", "private client", "confidential",
+    "hiring manager", "the company", "your company",
 }
+_GENERIC_TITLE = re.compile(
+    r"^(?:job|job vacancy|vacancy|career opportunity|we are hiring|hiring|"
+    r"now hiring|multiple positions|various positions|job announcement|"
+    r"job summary|job description|vacancy announcement)$",
+    re.IGNORECASE,
+)
+_COMPANY_SUFFIX_WORDS = {"plc", "ltd", "llc", "inc", "co", "corp", "the", "and", "of"}
 
 _EOF_LINES = {"EOF", ":END", "###END", "---END---"}
 
@@ -278,11 +286,12 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
         ):
             continue
         title = re.match(
-            r"(?i)^(?:job\s+title|position\s+title|position|role|vacancy|title)\s*[:\-]\s*(.+)$",
+            r"(?i)^(?:job\s+title|position\s+title|vacancy\s+title|position|role|vacancy|title)\s*[:\-]\s*(.+)$",
             cleaned,
         )
         employer = re.match(
-            r"(?i)^(?:organization|organisation|company|employer|hiring\s+organization)\s*[:\-]\s*(.+)$",
+            r"(?i)^(?:organization|organisation|company(?:\s+name)?|employer(?:\s+name)?|"
+            r"hiring\s+(?:organization|organisation|company))\s*[:\-]\s*(.+)$",
             cleaned,
         )
         if title and not role:
@@ -334,41 +343,55 @@ def _fallback_application_identity(posting: str) -> tuple[str, str]:
             }:
                 organization = " ".join(word.capitalize() for word in words)
                 break
-    structured_summary = bool(re.search(r"(?im)^\s*job\s+category\s*:?\s*$", text))
-    if not role and not structured_summary:
+    if not role:
         role = next(
             (
                 line.strip().lstrip("#*-• ").strip()
                 for line in text.splitlines()
-                if line.strip() and line.strip().casefold() not in GENERIC_ROLE_NAMES
+                if line.strip()
+                and line.strip().casefold() not in GENERIC_ROLE_NAMES
+                and not _is_generic_heading(line)
             ),
             "Unknown role",
         )
     return role, organization or "Unknown organization"
 
 
+def _is_generic_heading(line: str) -> bool:
+    """True if a line is a generic boilerplate heading, not a real job title."""
+    cleaned = line.strip().strip(" -*_#\t").strip()
+    if not cleaned or len(cleaned) > 120:
+        return True
+    if _GENERIC_TITLE.fullmatch(cleaned):
+        return True
+    # Things like "Job Summary", "Vacancy Announcement", "About the Organization"
+    if re.search(
+        r"\b(?:job\s+summary|vacancy\s+announcement|about\s+the\s+organization|"
+        r"job\s+description|position\s+summary|role\s+summary|career\s+opportunity|"
+        r"job\s+opening|job\s+category|employment\s+type|minimum\s+experience|"
+        r"minimum\s+gpa|coc\s+required|grade|salary\s+range|quantity|opening\s+date|"
+        r"closing\s+date|description|competency|educational\s+level|field\s+of\s+study)\b",
+        cleaned, re.IGNORECASE,
+    ):
+        return True
+    return False
+
+
 def identify_application(
     posting: str, *, identity_context: str = "", timeout: float = 25.0
 ) -> tuple[str, str, str]:
-    """Use the configured local model to extract an exact role and employer.
+    """Extract an exact role and employer for filing tailored outputs.
 
-    The fallback reads conventional labelled lines and the posting's first line;
-    it never blocks a completed tailoring run if the local model is unavailable.
+    The local model (llama-server) is tried first because it understands context
+    and consistently gets the role/organization right.  Heuristic labelling is
+    only the fallback when the model is unavailable or returns empty/generic
+    values.  The result is used to name files under the ``specific`` folders.
     """
     clean = _posting_without_provenance(posting)
-    fallback_role, fallback_org = _fallback_application_identity(clean)
     context = _posting_without_provenance(identity_context) if identity_context.strip() else ""
-    context_role, context_org = _fallback_application_identity(context) if context else ("", "")
-    if (
-        not fallback_role
-        or fallback_role.casefold().strip(" .:-") in GENERIC_ROLE_NAMES
-    ) and context_role:
-        fallback_role = context_role
-    if (
-        not fallback_org
-        or fallback_org.casefold().strip(" .:-") in GENERIC_ORGANIZATION_NAMES
-    ) and context_org:
-        fallback_org = context_org
+
+    # ---- 1. Try the local model first (most accurate) ----
+    model_role, model_org = "", ""
     endpoint = os.environ.get("LLAMA_SERVER_URL", DEFAULT_ENDPOINT).rstrip("/")
     model = os.environ.get("LLAMA_SERVER_MODEL", "local")
     api_key = os.environ.get("LLAMA_SERVER_API_KEY", "")
@@ -406,16 +429,18 @@ def identify_application(
         headers=headers,
         method="POST",
     )
+    valid_model_role = False
+    valid_model_org = False
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8", errors="replace"))
         content = str(result["choices"][0]["message"]["content"])
         start = content.find("{")
-        if start < 0:
-            raise ValueError("The model did not return a JSON object.")
-        extracted, _end = json.JSONDecoder().raw_decode(content[start:])
-        model_role = str(extracted.get("role") or "").strip()
-        model_org = str(extracted.get("organization") or "").strip()
+        if start >= 0:
+            extracted, _end = json.JSONDecoder().raw_decode(content[start:])
+            model_role = str(extracted.get("role") or "").strip()
+            model_org = str(extracted.get("organization") or "").strip()
+
         def normalize_token(token: str) -> str:
             token = token.casefold()
             if len(token) > 4 and token.endswith("ies"):
@@ -428,29 +453,69 @@ def identify_application(
             normalize_token(word)
             for word in re.findall(r"\w+", clean, flags=re.UNICODE)
         }
+        if context:
+            posting_words.update(
+                normalize_token(word)
+                for word in re.findall(r"\w+", context, flags=re.UNICODE)
+            )
+
         def supported(value: str) -> bool:
             words = {
                 normalize_token(word)
                 for word in re.findall(r"\w+", value, flags=re.UNICODE)
             }
-            return bool(words) and words <= posting_words
+            if not words:
+                return False
+            extra = words - posting_words - _COMPANY_SUFFIX_WORDS
+            if not extra:
+                return True
+            overlap = words & posting_words
+            return bool(overlap) and len(overlap) >= max(1, int(len(words) * 0.6))
 
         valid_model_role = (
-            supported(model_role)
+            bool(model_role)
+            and supported(model_role)
             and model_role.casefold().strip(" .:-") not in GENERIC_ROLE_NAMES
+            and not _is_generic_heading(model_role)
         )
         valid_model_org = (
-            supported(model_org)
+            bool(model_org)
+            and supported(model_org)
             and model_org.casefold().strip(" .:-") not in GENERIC_ORGANIZATION_NAMES
         )
-        role = model_role if valid_model_role else fallback_role
-        organization = model_org if valid_model_org else fallback_org
-        if role and organization:
-            source = "local model" if valid_model_role and valid_model_org else "local model + posting fallback"
-            return role, organization, source
     except (OSError, ValueError, KeyError, IndexError, TypeError, urllib.error.URLError):
-        pass
-    return fallback_role, fallback_org, "posting fallback"
+        valid_model_role = False
+        valid_model_org = False
+
+    # ---- 2. Fallback heuristics (labelled lines, then first useful line) ----
+    fallback_role, fallback_org = _fallback_application_identity(clean)
+    ctx_role, ctx_org = _fallback_application_identity(context) if context else ("", "")
+    if (
+        not fallback_role
+        or fallback_role.casefold().strip(" .:-") in GENERIC_ROLE_NAMES
+        or _is_generic_heading(fallback_role)
+    ) and ctx_role:
+        fallback_role = ctx_role
+    if (
+        not fallback_org
+        or fallback_org.casefold().strip(" .:-") in GENERIC_ORGANIZATION_NAMES
+    ) and ctx_org:
+        fallback_org = ctx_org
+
+    # ---- 3. Combine field-by-field: model wins when valid, otherwise fallback ----
+    role = model_role if valid_model_role else fallback_role
+    organization = model_org if valid_model_org else fallback_org
+    if valid_model_role and valid_model_org:
+        source = "local model"
+    elif valid_model_role or valid_model_org:
+        source = "local model + posting fallback"
+    else:
+        source = "posting fallback"
+
+    if role or organization:
+        return role or "Unknown role", organization or "Unknown organization", source
+
+    return "Unknown role", "Unknown organization", "posting fallback"
 
 
 def _filename_part(value: str, *, limit: int = 100) -> str:
@@ -458,6 +523,64 @@ def _filename_part(value: str, *, limit: int = 100) -> str:
     value = re.sub(r"\s+", " ", value).strip(" .")
     value = value[:limit].strip(" .")
     return value or "Unknown"
+
+
+def _is_unknown_role(value: str) -> bool:
+    cleaned = (value or "").casefold().strip(" .:-")
+    return not cleaned or cleaned in GENERIC_ROLE_NAMES or _is_generic_heading(value)
+
+
+def _is_unknown_org(value: str) -> bool:
+    cleaned = (value or "").casefold().strip(" .:-")
+    return not cleaned or cleaned in GENERIC_ORGANIZATION_NAMES
+
+
+def _identity_from_generated_text(text: str) -> tuple[str, str]:
+    """Pull role/employer from a tailored CV TARGET line or cover-letter opening."""
+    role, organization = "", ""
+    target = re.search(r"(?im)^%%\s*TARGET:\s*(.+)$", text)
+    if target:
+        value = re.sub(r"\s+", " ", target.group(1)).strip()
+        if " - " in value:
+            left, right = value.rsplit(" - ", 1)
+            role, organization = left.strip(), right.strip()
+        elif value:
+            role = value
+    if not organization:
+        opening = text[:2000]
+        match = re.search(
+            r"(?is)\b(?:applying for|application for)\b.{0,160}?\b"
+            r"(?:role|position|vacancy|opening)\s+at\s+"
+            r"((?:the\s+)?[A-Z][^\n.,]{1,80})",
+            opening,
+        )
+        if match:
+            organization = match.group(1).strip()
+    organization = re.sub(r"^the\s+", "", organization, flags=re.IGNORECASE).strip(" .")
+    if _is_unknown_org(organization) or len(organization) > 80:
+        organization = ""
+    if role and _is_unknown_role(role):
+        role = ""
+    return role, organization
+
+
+def _identity_from_generated_files(paths: Sequence[Path]) -> tuple[str, str]:
+    role, organization = "", ""
+    for path in paths:
+        if not path.is_file() or path.suffix.lower() not in {".md", ".tex", ".txt"}:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        found_role, found_org = _identity_from_generated_text(text)
+        if found_role and not role:
+            role = found_role
+        if found_org and not organization:
+            organization = found_org
+        if role and organization:
+            break
+    return role, organization
 
 
 def archive_tailored_outputs(
@@ -473,10 +596,6 @@ def archive_tailored_outputs(
     moves only files changed by the just-finished run and rolls back if a move
     fails, so the next queued run can safely reuse the working paths.
     """
-    role, organization, identity_source = identify_application(
-        posting, identity_context=identity_context
-    )
-    stem = f"{_filename_part(role)} — {_filename_part(organization)}"
     specs = [
         (LETTER, SPECIFIC_LETTER_DIR, ""),
         (LETTER_TEX, SPECIFIC_LETTER_DIR, " (PDF letter)"),
@@ -489,11 +608,35 @@ def archive_tailored_outputs(
         ])
 
     changed_paths: set[Path] = set()
+    generated_files: list[Path] = []
     for item in changed:
         source = Path(item).expanduser()
         if not source.is_absolute():
             source = VAULT_ROOT / source
-        changed_paths.add(source.resolve())
+        resolved = source.resolve()
+        changed_paths.add(resolved)
+        if resolved.is_file():
+            generated_files.append(resolved)
+
+    role, organization, identity_source = identify_application(
+        posting, identity_context=identity_context
+    )
+    gen_role, gen_org = _identity_from_generated_files(generated_files)
+    used_generated = False
+    if _is_unknown_org(organization) and gen_org:
+        organization = gen_org
+        used_generated = True
+    if _is_unknown_role(role) and gen_role:
+        role = gen_role
+        used_generated = True
+    if used_generated:
+        identity_source = (
+            "generated documents"
+            if identity_source == "posting fallback"
+            else f"{identity_source} + generated documents"
+        )
+
+    stem = f"{_filename_part(role)} — {_filename_part(organization)}"
     selected = [
         (source, directory, extra)
         for source, directory, extra in specs
@@ -541,6 +684,139 @@ def rel(path: Path) -> str:
 
 def now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
+
+
+# --------------------------------------------------------------------------- #
+# Cleaning the specific folders
+# --------------------------------------------------------------------------- #
+def clean_specific_folders() -> list[str]:
+    """Delete every file under CV/specific, CoverLetters/specific and pdf/specific.
+
+    Returns the vault-relative paths of deleted files. Safe to call repeatedly.
+    """
+    deleted: list[str] = []
+    for directory in (SPECIFIC_CV_DIR, SPECIFIC_LETTER_DIR, SPECIFIC_PDF_DIR):
+        if not directory.is_dir():
+            continue
+        for item in sorted(directory.iterdir()):
+            if item.is_file() or item.is_symlink():
+                try:
+                    item.unlink()
+                    deleted.append(rel(item))
+                except OSError:
+                    pass
+    return deleted
+
+
+def clean_artifact(relative_path: str) -> bool:
+    """Delete a single artifact file (must be inside the vault)."""
+    candidate = Path(relative_path).expanduser()
+    if not candidate.is_absolute():
+        candidate = VAULT_ROOT / candidate
+    try:
+        target = candidate.resolve(strict=True)
+    except OSError:
+        return False
+    vault_root = VAULT_ROOT.resolve()
+    if vault_root not in target.parents or not target.is_file():
+        return False
+    try:
+        target.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _vault_file(value: Any) -> Path | None:
+    """Resolve a stored path to an existing file inside the vault, or None."""
+    if not value:
+        return None
+    candidate = Path(str(value)).expanduser()
+    if not candidate.is_absolute():
+        candidate = VAULT_ROOT / candidate
+    try:
+        target = candidate.resolve(strict=True)
+    except OSError:
+        return None
+    try:
+        target.relative_to(VAULT_ROOT.resolve())
+    except ValueError:
+        return None
+    return target if target.is_file() else None
+
+
+def clean_generated_for_entry(entry: Mapping[str, Any]) -> list[str]:
+    """Delete every file generated for one saved job.
+
+    That covers the tailored documents (``artifacts``), the job note and the
+    stored posting text. ``duplicate`` is left alone because it points at an
+    existing note that belongs to another post. Paths outside the vault are
+    ignored. Returns the vault-relative paths that were deleted.
+    """
+    candidates: list[str] = []
+    artifacts = entry.get("artifacts") or []
+    if isinstance(artifacts, (list, tuple)):
+        candidates.extend(str(item) for item in artifacts)
+    for field in ("note", "posting"):
+        value = entry.get(field)
+        if value:
+            candidates.append(str(value))
+
+    deleted: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if item in seen:
+            continue
+        seen.add(item)
+        target = _vault_file(item)
+        if target is None:
+            continue
+        try:
+            target.unlink()
+            deleted.append(rel(target))
+        except OSError:
+            pass
+    return deleted
+
+
+# --------------------------------------------------------------------------- #
+# Move already-tailored outputs to Desktop/tailored
+# --------------------------------------------------------------------------- #
+def move_to_desktop_tailored(changed: Sequence[str]) -> tuple[list[str], str]:
+    """Copy the CV PDF and cover-letter PDF from ``changed`` to Desktop/tailored.
+
+    Only the two PDFs are copied (the email .md is ignored). Files are renamed to
+    ``cv_dawit_berhan.pdf`` and ``cover_letter_dawit_berhan.pdf`` and replace any
+    existing file with the same name. Returns (copied_paths, target_dir).
+    """
+    desktop = Path.home() / "Desktop"
+    target_dir = desktop / "tailored"
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    copied: list[str] = []
+    for item in changed:
+        source = Path(item).expanduser()
+        if not source.is_absolute():
+            source = VAULT_ROOT / source
+        if not source.is_file():
+            continue
+        suffix = source.suffix.casefold()
+        name = source.name.casefold()
+        if suffix != ".pdf":
+            continue
+        if "md" in name and suffix == ".md":
+            continue
+        is_cv = "cv" in name or "curriculum" in name or "resume" in name
+        is_letter = "cover" in name or "letter" in name
+        if is_cv:
+            dest = target_dir / "cv_dawit_berhan.pdf"
+        elif is_letter:
+            dest = target_dir / "cover_letter_dawit_berhan.pdf"
+        else:
+            continue
+        shutil.copy2(str(source), str(dest))
+        copied.append(str(dest))
+    return copied, str(target_dir)
 
 
 def _run(

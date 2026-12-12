@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     similarity_exempt INTEGER NOT NULL DEFAULT 0,
     focus_at     TEXT,
     remind_on    TEXT,
+    apply_mode   TEXT,
     archived_at  TEXT,
     deleted_at   TEXT,
     saved_at     TEXT NOT NULL,
@@ -143,6 +144,8 @@ class Store:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN focus_at TEXT")
         if "remind_on" not in saved_columns:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN remind_on TEXT")
+        if "apply_mode" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_mode TEXT")
 
         audit_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
@@ -441,6 +444,65 @@ class Store:
                 (_now() if archived else None, chat_id, message_id),
             )
             return cursor.rowcount > 0
+
+    def set_apply_mode(self, chat_id: int, message_id: int, mode: str | None) -> bool:
+        """Record whether this job is applied for online or in person.
+
+        ``None``/anything other than in-person is stored as ``online`` so the
+        default is always an online application until the user marks it.
+        """
+        normalized = (
+            "in_person"
+            if str(mode or "").strip().lower() in {"in_person", "in-person", "inperson", "in person"}
+            else "online"
+        )
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET apply_mode = ? "
+                "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                (normalized, chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def in_person_jobs(self) -> list[sqlite3.Row]:
+        """Jobs explicitly marked for an in-person application, active first."""
+        return list(
+            self._conn.execute(
+                "SELECT saved_messages.*, scan_audit.text AS post_text "
+                "FROM saved_messages LEFT JOIN scan_audit "
+                "ON scan_audit.chat_id=saved_messages.chat_id "
+                "AND scan_audit.message_id=saved_messages.message_id "
+                "WHERE saved_messages.apply_mode = 'in_person' "
+                "AND saved_messages.deleted_at IS NULL "
+                "ORDER BY CASE WHEN saved_messages.archived_at IS NULL THEN 0 ELSE 1 END, "
+                "CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END, "
+                "saved_messages.deadline, saved_messages.id DESC"
+            )
+        )
+
+    def count_in_person(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages "
+            "WHERE apply_mode = 'in_person' AND deleted_at IS NULL"
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def saved_rows_by_ids(self, ids: list[int] | tuple[int, ...]) -> list[sqlite3.Row]:
+        """Look up several saved posts by database id (for similar groups)."""
+        clean: list[int] = []
+        for item in ids:
+            try:
+                clean.append(int(item))
+            except (TypeError, ValueError):
+                continue
+        if not clean:
+            return []
+        placeholders = ",".join("?" for _ in clean)
+        return list(
+            self._conn.execute(
+                f"SELECT * FROM saved_messages WHERE id IN ({placeholders})", clean
+            )
+        )
 
     def count_archived(self) -> int:
         row = self._conn.execute(

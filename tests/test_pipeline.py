@@ -457,7 +457,7 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('name="applied_date"', page)
         self.assertIn('value="applied">Applied', page)
         self.assertIn("Note only", page)
-        self.assertIn("Note as applied + include cover letter", page)
+        self.assertIn("Mark applied + include cover letter", page)
         self.assertIn("Applied jobs move to Archive", page)
         self.assertIn('<form method="post" action="/job/42/action" class="danger-actions"', page)
         self.assertEqual(page.count("<textarea"), 1)
@@ -523,6 +523,180 @@ class WebReviewRenderTests(unittest.TestCase):
                 self.assertEqual(store.review_jobs(null_first=True, archived=True), [])
             self.assertEqual(run.status, "failed")
             self.assertEqual(run.ok, False)
+
+    def _render_review_row(self, **overrides):
+        row = {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Acme", "link": "https://t.me/alpha/7",
+            "apply_mode": None, "_similar_ids": [42, 43],
+        }
+        row.update(overrides)
+        return web.render_review(
+            row=row, token="test", view="active", query="", channel="",
+            deadline="", today="2026-11-25",
+            index=1, total=1, upcoming=[], previous_id=None, jobs=[row], entry={},
+            posting="", telegram_text="", telegram_text_status="ready",
+            telegram_text_url="", auto_open=False, channels=[], total_saved=1,
+            total_archived=0, total_trashed=0, similar_count=1, in_person_count=0,
+        ).decode()
+
+    def test_review_can_mark_in_person_and_exposes_the_group_ids(self):
+        page = self._render_review_row()
+        self.assertIn("Mark as in-person application", page)
+        self.assertIn("In person (0)", page)
+        self.assertIn("/in-person?t=test", page)
+        self.assertIn('name="similar_ids" value="42,43"', page)
+        self.assertIn('action="/clean-specific"', page)
+        self.assertIn("Clean all specific folders", page)
+
+    def test_review_shows_in_person_chip_and_toggle_when_marked(self):
+        page = self._render_review_row(apply_mode="in_person")
+        self.assertIn('<span class="chip warn">in person</span>', page)
+        self.assertIn("Mark as online application", page)
+
+    def test_render_in_person_lists_the_tailored_documents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / "cv.pdf"
+            doc.write_bytes(b"%PDF-1.4")
+            row = {
+                "id": 9, "chat_id": -1, "message_id": 2, "chat_title": "Alpha",
+                "deadline": "2026-12-01", "message_date": "2026-11-20T00:00:00+00:00",
+                "link": "https://t.me/alpha/2", "apply_mode": "in_person",
+                "matched": "Engineer", "archived_at": None,
+            }
+            with patch.object(pipeline, "VAULT_ROOT", root), patch.object(
+                pipeline, "entry_for", return_value={"artifacts": [str(doc)]}
+            ):
+                page = web.render_in_person(
+                    token="test", rows=[row], in_person_count=1, total_saved=1,
+                ).decode()
+        self.assertIn("In-person applications", page)
+        self.assertIn("Tailored documents", page)
+        self.assertIn(str(doc), page)
+        self.assertIn("Mark as online", page)
+
+    def test_layout_has_clean_all_and_in_person_link_everywhere(self):
+        page = web._layout("x", "<p>y</p>", token="test").decode()
+        self.assertIn('action="/clean-specific"', page)
+        self.assertIn("Clean all specific folders", page)
+        self.assertIn("/in-person?t=test", page)
+
+    def test_applied_note_archives_the_similar_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1001, chat_title="Alpha Jobs", message_id=7,
+                    message_date="2026-11-16T09:00:00+00:00", matched=["Acme"],
+                    mode="copy", link="https://t.me/alpha/7",
+                )
+                store.record_saved(
+                    chat_id=-1001, chat_title="Alpha Jobs", message_id=8,
+                    message_date="2026-11-16T09:00:00+00:00", matched=["Acme"],
+                    mode="copy", link="https://t.me/alpha/8",
+                )
+                row = dict(store.find_saved(-1001, 7))
+                other = dict(store.find_saved(-1001, 8))
+
+            outcome = pipeline.RunOutcome(
+                "agent_jobnote", [], 0, 0.1,
+                ["25 - Opportunities Pipeline/Jobs & Internships/Acme.md"],
+            )
+            with patch.object(pipeline, "note", return_value=outcome), patch.object(
+                pipeline, "safe_print", lambda *args, **kwargs: None
+            ), patch.object(pipeline, "WORK_DIR", Path(tmp) / "pipeline"), patch.object(
+                pipeline, "STATE_FILE", Path(tmp) / "state.json"
+            ), patch.object(pipeline, "INBOX_DIR", Path(tmp) / "inbox"):
+                run = web._Run("note", row["id"])
+                web._run_agent_locked(
+                    SimpleNamespace(database=str(database)), run, row, POSTING,
+                    "note", "applied", "2026-11-20", [other["id"]],
+                )
+
+            with Store(database) as store:
+                self.assertEqual(store.review_jobs(null_first=True), [])
+                archived = store.review_jobs(null_first=True, archived=True)
+                self.assertEqual(
+                    {int(item["id"]) for item in archived},
+                    {int(row["id"]), int(other["id"])},
+                )
+            self.assertEqual(run.status, "done")
+            self.assertIn("2 jobs", run.summary)
+
+
+class InPersonStoreTests(unittest.TestCase):
+    def test_apply_mode_round_trip_and_online_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link=None,
+                )
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=2, message_date=None,
+                    matched=[], mode="copy", link=None,
+                )
+                first = store.find_saved(-1, 1)
+                self.assertEqual(store.count_in_person(), 0)
+                self.assertEqual(store.in_person_jobs(), [])
+
+                store.set_apply_mode(first["chat_id"], first["message_id"], "in_person")
+                self.assertEqual(store.count_in_person(), 1)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(first["id"])],
+                )
+
+                store.set_apply_mode(first["chat_id"], first["message_id"], None)
+                self.assertEqual(store.count_in_person(), 0)
+
+
+class GeneratedFileCleanupTests(TempWork):
+    def test_clean_generated_for_entry_deletes_artifacts_note_and_posting(self):
+        root = Path(self._tmp.name)
+        artifact = root / "cv.pdf"
+        artifact.write_bytes(b"x")
+        note = root / "note.md"
+        note.write_text("n", encoding="utf-8")
+        posting = root / "posting.md"
+        posting.write_text("p", encoding="utf-8")
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            deleted = pipeline.clean_generated_for_entry(
+                {
+                    "artifacts": [str(artifact)],
+                    "note": str(note),
+                    "posting": str(posting),
+                    "duplicate": str(root / "other.md"),
+                }
+            )
+        self.assertFalse(artifact.exists())
+        self.assertFalse(note.exists())
+        self.assertFalse(posting.exists())
+        self.assertEqual(len(deleted), 3)
+
+    def test_clean_job_generated_files_clears_the_state_entry(self):
+        root = Path(self._tmp.name)
+        artifact = root / "letter.md"
+        artifact.write_text("x", encoding="utf-8")
+        row = {"id": 5, "chat_id": -1, "message_id": 2}
+        key = pipeline.state_key(row)
+        pipeline.record(
+            key,
+            artifacts=[str(artifact)],
+            posting=str(root / "posting.md"),
+            note=str(root / "note.md"),
+        )
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            deleted = web._clean_job_generated_files(row)
+        self.assertEqual(len(deleted), 1)
+        self.assertFalse(artifact.exists())
+        entry = pipeline.entry_for(key)
+        self.assertEqual(entry.get("artifacts"), [])
+        self.assertIsNone(entry.get("posting"))
+        self.assertIsNone(entry.get("note"))
 
 
 class DuplicateCheckTests(TempWork):
@@ -707,6 +881,189 @@ class PostingSourceTests(TempWork):
             code = asyncio.run(main.cmd_note(object(), 7))
 
         self.assertEqual(code, 2)
+
+
+class ApplicationIdentityTests(TempWork):
+    """Filing names come from the posting: local model first, then labelled fallback."""
+
+    LABELLED = """Job Summary
+
+Job Title: Electrical Engineer
+Organization: Ethiopian Construction Works Corporation
+Job Category: Engineering
+
+Apply via the portal.
+"""
+
+    GENERIC_HEADING = """WE ARE HIRING
+
+Job Title: Junior Network Administrator
+Company Name: Asku PLC
+
+Requirements:
+- CCNA
+"""
+
+    def _model_response(self, role: str, organization: str):
+        body = json.dumps({
+            "choices": [{
+                "message": {
+                    "content": json.dumps({"role": role, "organization": organization}),
+                }
+            }]
+        }).encode("utf-8")
+
+        class FakeResponse:
+            def read(self):
+                return body
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return FakeResponse()
+
+    def test_generic_heading_helper_is_defined(self):
+        self.assertTrue(pipeline._is_generic_heading("Job Summary"))
+        self.assertTrue(pipeline._is_generic_heading("WE ARE HIRING"))
+        self.assertFalse(pipeline._is_generic_heading("Electrical Engineer"))
+
+    def test_fallback_uses_labelled_title_and_organization(self):
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            role, organization, source = pipeline.identify_application(self.LABELLED)
+        self.assertEqual(role, "Electrical Engineer")
+        self.assertEqual(organization, "Ethiopian Construction Works Corporation")
+        self.assertEqual(source, "posting fallback")
+
+    def test_fallback_skips_generic_first_line(self):
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            role, organization, source = pipeline.identify_application(self.GENERIC_HEADING)
+        self.assertEqual(role, "Junior Network Administrator")
+        self.assertEqual(organization, "Asku PLC")
+        self.assertEqual(source, "posting fallback")
+
+    def test_model_identity_wins_when_grounded_in_the_posting(self):
+        response = self._model_response(
+            "Electrical Engineer", "Ethiopian Construction Works Corporation"
+        )
+        with patch("urllib.request.urlopen", return_value=response):
+            role, organization, source = pipeline.identify_application(self.LABELLED)
+        self.assertEqual(role, "Electrical Engineer")
+        self.assertEqual(organization, "Ethiopian Construction Works Corporation")
+        self.assertEqual(source, "local model")
+
+    def test_model_role_can_mix_with_fallback_organization(self):
+        response = self._model_response("Electrical Engineer", "")
+        with patch("urllib.request.urlopen", return_value=response):
+            role, organization, source = pipeline.identify_application(self.LABELLED)
+        self.assertEqual(role, "Electrical Engineer")
+        self.assertEqual(organization, "Ethiopian Construction Works Corporation")
+        self.assertEqual(source, "local model + posting fallback")
+
+    def test_archive_files_under_role_and_organization(self):
+        root = Path(self._tmp.name)
+        letter = root / "cover.md"
+        letter.write_text("letter", encoding="utf-8")
+        dest = root / "specific"
+        patcher = patch.multiple(
+            pipeline,
+            LETTER=letter,
+            LETTER_TEX=root / "missing.tex",
+            LETTER_PDF=root / "missing.pdf",
+            CV_TEX=root / "missing-cv.tex",
+            CV_PDF=root / "missing-cv.pdf",
+            SPECIFIC_LETTER_DIR=dest,
+            SPECIFIC_CV_DIR=dest,
+            SPECIFIC_PDF_DIR=dest,
+            VAULT_ROOT=root,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            filed, role, organization, source = pipeline.archive_tailored_outputs(
+                self.LABELLED,
+                [str(letter)],
+                letter_only=True,
+            )
+        self.assertEqual(role, "Electrical Engineer")
+        self.assertEqual(organization, "Ethiopian Construction Works Corporation")
+        self.assertEqual(source, "posting fallback")
+        expected = dest / "Electrical Engineer — Ethiopian Construction Works Corporation.md"
+        self.assertTrue(expected.is_file())
+        self.assertEqual(filed, [pipeline.rel(expected)])
+
+    AFRIWORK = """Temporary Product Data Assistants
+
+Data Science & Analytics
+
+Private Client
+
+Addis Ababa, Ethiopia
+
+Work Address
+Urael
+Job Description
+
+We're looking for 4 junior/fresh graduates for an on-site temporary product catalog project.
+"""
+
+    LETTER = """Subject: Application for Product Data Assistant — Dawit Berhan
+
+Dear Hiring Manager,
+
+I am applying for the Product Data Assistant role at Urael. I have hands-on experience identifying products.
+"""
+
+    CV_TARGET = """%%  CV_Dawit_Berhan.tex  -  Dawit Berhan
+%%  TARGET: Product Data Assistant - Urael
+%%  Baseline: CV_electrical_engineering.tex
+"""
+
+    def test_posting_without_employer_stays_unknown_until_files_are_read(self):
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            role, organization, source = pipeline.identify_application(self.AFRIWORK)
+        self.assertEqual(role, "Temporary Product Data Assistants")
+        self.assertEqual(organization, "Unknown organization")
+        self.assertEqual(source, "posting fallback")
+
+    def test_archive_uses_cover_letter_employer_when_posting_has_none(self):
+        root = Path(self._tmp.name)
+        letter = root / "cover.md"
+        letter.write_text(self.LETTER, encoding="utf-8")
+        dest = root / "specific"
+        patcher = patch.multiple(
+            pipeline,
+            LETTER=letter,
+            LETTER_TEX=root / "missing.tex",
+            LETTER_PDF=root / "missing.pdf",
+            CV_TEX=root / "missing-cv.tex",
+            CV_PDF=root / "missing-cv.pdf",
+            SPECIFIC_LETTER_DIR=dest,
+            SPECIFIC_CV_DIR=dest,
+            SPECIFIC_PDF_DIR=dest,
+            VAULT_ROOT=root,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+            filed, role, organization, source = pipeline.archive_tailored_outputs(
+                self.AFRIWORK,
+                [str(letter)],
+                letter_only=True,
+            )
+        self.assertEqual(role, "Temporary Product Data Assistants")
+        self.assertEqual(organization, "Urael")
+        self.assertEqual(source, "generated documents")
+        expected = dest / "Temporary Product Data Assistants — Urael.md"
+        self.assertTrue(expected.is_file())
+        self.assertEqual(filed, [pipeline.rel(expected)])
+
+    def test_identity_from_cv_target_line(self):
+        role, organization = pipeline._identity_from_generated_text(self.CV_TARGET)
+        self.assertEqual(role, "Product Data Assistant")
+        self.assertEqual(organization, "Urael")
 
 
 if __name__ == "__main__":

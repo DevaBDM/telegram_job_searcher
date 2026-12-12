@@ -459,7 +459,9 @@ same for an archived post.
 
 `x` and `d` move a post to Trash instead of permanently removing its record.
 The original link, matched rule, dates and other metadata stay in the database,
-and trashed posts remain deduplicated during later scans. Open `python main.py
+and trashed posts remain deduplicated during later scans. Trashing a post also
+deletes the tailored documents, job note, and stored posting text generated for
+it, so deleted jobs do not leave orphan files behind. Open `python main.py
 --web` and choose **Trash** to review and restore them. Restoring a post returns
 it to its previous active or archived state.
 
@@ -487,15 +489,18 @@ In the web review, use **Focus (f)** to keep a job in a separate short list for 
 Set **Remind me by** on a job to add it to Focus with a date; the Focus tab shows
 how many reminders are due today or overdue, and lists dated reminders first.
 Removing a job from Focus clears its reminder. Marking a job as applied also
-clears its reminder and removes it from Focus.
-The Active web review also has **Clear filters** and a bulk overdue cleanup. Choose
-how many weeks past the deadline a job must be, then move matching active jobs
-to Trash. The cleanup ignores the current search and channel filters; archived,
-hidden and already trashed jobs are left alone. Trashed jobs can be restored from
-the Trash tab.
+clears its reminder and removes it from Focus, and archives every similar post
+in the same group so the whole duplicate set leaves the active list.
+The Active web review also has **Clear filters** and a bulk overdue cleanup. Choose how
+many weeks past the deadline a job must be; hidden and already trashed jobs are
+left alone. Trashed jobs can be restored from the Trash tab.
+The web header on every page includes **Clean all specific folders**, which
+deletes everything under `CV/specific`, `CoverLetters/specific`, and
+`pdf/specific`; each artifact also has its own **Clean** button.
 The review filter includes a calendar deadline picker and quick **Today**,
 **Tomorrow**, and **After Tomorrow** links.
-Active posts whose content is at least 90% similar and whose job titles are
+When a post has similar matches, **Trash all similar** (`t`) moves that group to
+Trash. Active posts whose content is at least 90% similar and whose job titles are
 compatible are consolidated into one representative. Deadline dates and links
 do not count against similarity. A standalone post can be grouped with the same
 job inside a longer digest; the standalone version is preferred. The **Similar
@@ -521,6 +526,16 @@ review list. Adding a cover letter remains a separate explicit action.
 When you mark a job applied with its cover letter, JobSaver passes the exact
 tailored Markdown letter saved for that posting. If no matching letter was
 saved, the action stops before creating an applied note.
+
+### In-person versus online applications
+
+Jobs default to an **online** application. On a job card choose **Mark as
+in-person application**; the job then appears on the **In person** page, linked
+from the web header and the view tabs. That page lists every in-person job with
+its tailored CV and cover-letter files, each with open, open-folder, and clean
+actions, plus **Mark as online** to move it back. Marked jobs keep an `in person`
+badge on their review card. The page only ever shows jobs you explicitly marked;
+everything else stays online.
 
 Open **Rule analysis** in the web header to inspect scanned posts by Included,
 Excluded, or Unmatched result. The audit stores the original post text, every

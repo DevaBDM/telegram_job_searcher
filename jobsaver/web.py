@@ -227,6 +227,8 @@ pre.log, pre.show { background: #0f1216; border: 1px solid #262c33; border-radiu
 kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414b;
       border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; color: #c5ccd4; }
 .hint { font-size: 12.5px; color: #8f99a4; margin: 10px 0 0; }
+.success-toast { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
+.error-toast { background: #4a2020; border-color: #6b2b2b; color: #ffb4b4; }
 .queue { list-style: none; padding: 0; margin: 8px 0 0; }
 .queue li { padding: 4px 0; border-bottom: 1px solid #22262c; }
 .queue li.current { color: #e6e8ea; }
@@ -335,35 +337,99 @@ SCRIPT = r"""
     restoreScroll(restoreY);
     return true;
   };
-  document.addEventListener("submit", function (e) {
-    var form = e.target;
-    if (!form || !form.method || form.method.toLowerCase() !== "post") return;
+  // Small toast notification.
+  var showToast = function (message, kind) {
+    var el = document.createElement("div");
+    el.className = "card" + (kind === "error" ? " error-toast" : " success-toast");
+    el.style.padding = "10px 14px";
+    el.style.margin = "12px 0";
+    el.style.borderLeft = kind === "error" ? "4px #6b2b2b" : "4px #2c5a3f";
+    el.textContent = message;
+    var main = document.querySelector("main");
+    if (main) main.insertBefore(el, main.firstChild);
+    setTimeout(function () { try { el.remove(); } catch (err) {} }, 5000);
+  };
+
+  // Load a page by fetching its HTML and swapping the body, so navigation
+  // does not do a full browser reload (keeps position and feels instant).
+  // Pass push=false to refresh the current entry without adding history.
+  var navigateTo = function (url, y, push) {
+    var absUrl = url;
+    try { absUrl = new URL(url, location.href).href; } catch (err) {}
+    fetch(absUrl, {cache: "no-store"})
+      .then(function (response) {
+        if (!response.ok) { location.href = absUrl; return; }
+        return response.text();
+      })
+      .then(function (markup) {
+        if (!markup) return;
+        if (!replaceReviewPage(markup, absUrl, y, push !== false, y)) location.href = absUrl;
+      })
+      .catch(function () { location.href = absUrl; });
+  };
+
+  // Submit a form via fetch. On JSON redirect, navigate to it without a full
+  // reload. On JSON without redirect (clean-artifact), show a toast.
+  var submitFormViaFetch = function (form, submitterEl) {
+    // Use the raw action attribute, not the .action property: a form control
+    // named "action" (every action button here) shadows the property, so
+    // form.action would return the <button> and fetch would POST to
+    // "/[object HTMLButtonElement]".
+    if (!form) return;
+    var method = (form.getAttribute("method") || "get").toLowerCase();
+    if (method !== "post") return;
+    var actionUrl = form.getAttribute("action") || location.href;
     var path = "";
-    try { path = new URL(form.action, location.href).pathname; } catch (err) {}
-    if (!path.endsWith("/action") || e.defaultPrevented) {
-      rememberScroll();
-      return;
-    }
-    e.preventDefault();
+    try { path = new URL(actionUrl, location.href).pathname; } catch (err) {}
     var y = window.scrollY;
     clearReviewPageCache();
-    // ReviewHandler._body parses application/x-www-form-urlencoded. Sending
-    // FormData here makes fetch use multipart/form-data, which the handler
-    // cannot decode (so token/rules arrive empty and the action appears inert).
     var data = new URLSearchParams(new FormData(form));
-    if (e.submitter && e.submitter.name) data.append(e.submitter.name, e.submitter.value);
-    if (e.submitter) {
-      e.submitter.disabled = true;
-      e.submitter.textContent = "Working…";
+    if (submitterEl && submitterEl.name) data.append(submitterEl.name, submitterEl.value);
+    var submitter = submitterEl;
+    if (submitter) {
+      submitter.dataset.originalText = submitter.textContent;
+      submitter.disabled = true;
+      submitter.textContent = "Working…";
     }
-    fetch(form.action, {method: "POST", body: data, redirect: "follow", cache: "no-store"})
+    fetch(actionUrl, {method: "POST", body: data, redirect: "follow", cache: "no-store"})
       .then(function (response) {
+        var contentType = response.headers.get("content-type") || "";
+        if (contentType.indexOf("application/json") >= 0) {
+          return response.json().then(function (payload) {
+            if (!response.ok) {
+              showToast((payload && payload.error) || "Request failed.", "error");
+              restoreSubmitter();
+              return;
+            }
+            // Navigate to the redirect URL without a full page reload.
+            if (payload.redirect) {
+              if (submitter && submitter.getAttribute("formtarget") === "_blank") {
+                window.open(payload.redirect, "_blank");
+              } else {
+                navigateTo(payload.redirect, y);
+              }
+            } else if (path === "/clean-artifact" && payload.ok) {
+              document.querySelectorAll("li.artifact-item").forEach(function (li) {
+                if (li.getAttribute("data-path") === payload.path) { li.remove(); }
+              });
+              showToast(payload.msg || "Deleted.", "ok");
+            } else if (path === "/clean-specific" && payload.ok) {
+              showToast(payload.msg || "Cleaned specific folders.", "ok");
+            } else if (payload.ok) {
+              showToast(payload.msg || "Done.", "ok");
+            } else {
+              showToast((payload && payload.error) || "Request failed.", "error");
+            }
+            restoreSubmitter();
+          });
+        }
         return response.text().then(function (markup) {
           if (!response.ok) {
             replaceReviewPage(markup, location.href, y, false, y);
           } else if (!replaceReviewPage(markup, response.url, y, true, y)) {
             location.href = response.url;
           }
+          restoreSubmitter();
         });
       })
       .catch(function () {
@@ -371,6 +437,24 @@ SCRIPT = r"""
         catch (err) {}
         location.reload();
       });
+
+    function restoreSubmitter() {
+      if (submitter) {
+        submitter.disabled = false;
+        submitter.textContent = submitter.dataset.originalText || "";
+      }
+    }
+  };
+
+  document.addEventListener("submit", function (e) {
+    var form = e.target;
+    if (!form || (form.getAttribute("method") || "get").toLowerCase() !== "post") return;
+    if (e.defaultPrevented) {
+      rememberScroll();
+      return;
+    }
+    e.preventDefault();
+    submitFormViaFetch(form, e.submitter);
   });
   document.addEventListener("click", function (e) {
     var link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
@@ -384,11 +468,7 @@ SCRIPT = r"""
       }
       e.preventDefault();
       var y = window.scrollY;
-      fetchReviewPage(target.href)
-        .then(function (markup) {
-          if (!replaceReviewPage(markup, target.href, y, true, y)) location.href = target.href;
-        })
-        .catch(function () { location.href = target.href; });
+      navigateTo(target.href, y);
     } catch (err) {}
   });
   var initReviewPage = function () {
@@ -397,7 +477,7 @@ SCRIPT = r"""
       var deadlineInput = searchForm.querySelector("input[name='deadline']");
       if (deadlineInput) {
         deadlineInput.onchange = function () {
-          var target = new URL(searchForm.action, location.href);
+          var target = new URL(searchForm.getAttribute("action") || location.href, location.href);
           target.search = new URLSearchParams(new FormData(searchForm)).toString();
           var y = window.scrollY;
           fetchReviewPage(target.href)
@@ -434,6 +514,60 @@ SCRIPT = r"""
           .catch(function () { window.setTimeout(pollPostText, 1500); });
       };
       pollPostText();
+    }
+
+    // Run-page polling: replace the old <meta http-equiv="refresh"> with JS polling
+    // so running/queued agent runs update without a full page reload.
+    var runPage = location.pathname.startsWith("/run/");
+    var logBlock = document.querySelector("pre.log");
+    var headingEl = document.querySelector("h2");
+    var isAlreadyFinished = headingEl && headingEl.textContent.indexOf("Finished") >= 0;
+    var isPolling = false;
+    if (runPage && logBlock && !isAlreadyFinished && !isPolling) {
+      isPolling = true;
+      var runId = location.pathname.split("/").filter(Boolean).pop();
+      var tokenParam = "";
+      try { tokenParam = new URLSearchParams(location.search).get("t") || ""; } catch (err) {}
+      var pollRun = function () {
+        fetch("/run/" + runId + "?t=" + encodeURIComponent(tokenParam), {
+          cache: "no-store",
+          headers: {"Accept": "application/json"}
+        })
+          .then(function (response) {
+            var ct = response.headers.get("content-type") || "";
+            if (ct.indexOf("application/json") >= 0) {
+              return response.json().then(function (snapshot) {
+                var status = snapshot.status;
+                if (status === "running" || status === "queued") {
+                  // Append new log lines only (avoid redrawing everything).
+                  var lines = (snapshot.lines || []).join("\n");
+                  if (lines && lines !== logBlock.textContent) {
+                    logBlock.textContent = lines;
+                  }
+                  var heading = document.querySelector("h2");
+                  if (heading && snapshot.seconds !== undefined) {
+                    heading.textContent = "Running " + (snapshot.kind || "agent") + "… (" + Math.round(snapshot.seconds) + "s)";
+                  }
+                  window.setTimeout(pollRun, 2000);
+                } else {
+                  // Run finished: swap in the final page (with artifacts) without a reload.
+                  logBlock.textContent = (snapshot.lines || []).join("\n");
+                  var h = document.querySelector("h2");
+                  if (h) {
+                    h.textContent = "Finished — " + (snapshot.kind || "agent");
+                    if (snapshot.ok) h.style.color = "#a6e3b8";
+                    else h.style.color = "#ffb4b4";
+                  }
+                  setTimeout(function () { navigateTo(location.href, window.scrollY, false); }, 500);
+                }
+              });
+            } else {
+              navigateTo(location.href, window.scrollY, false);
+            }
+          })
+          .catch(function () { window.setTimeout(pollRun, 3000); });
+      };
+      pollRun();
     }
     var show = document.getElementById("act-s");
     var block = document.getElementById("show-text");
@@ -491,10 +625,15 @@ SCRIPT = r"""
   initReviewPage();
 
   window.addEventListener("popstate", function (e) {
-    fetchReviewPage(location.href)
+    var y = e.state && typeof e.state.scrollY === "number" ? e.state.scrollY : 0;
+    var url = location.href;
+    fetch(url, {cache: "no-store"})
+      .then(function (response) {
+        if (!response.ok) throw new Error("back navigation failed");
+        return response.text();
+      })
       .then(function (markup) {
-        var y = e.state && typeof e.state.scrollY === "number" ? e.state.scrollY : 0;
-        if (!replaceReviewPage(markup, location.href, y, false, y)) return location.reload();
+        if (!replaceReviewPage(markup, url, y, false, y)) location.reload();
       })
       .catch(function () { location.reload(); });
   });
@@ -510,6 +649,7 @@ SCRIPT = r"""
       x: "act-x", X: "act-x",
       d: "act-d", D: "act-d",
       u: "act-undo", U: "act-undo",
+      t: "act-trash-similar", T: "act-trash-similar",
       f: "act-focus", F: "act-focus",
       z: "act-z", Z: "act-z",
       a: "act-a", A: "act-a",
@@ -524,7 +664,27 @@ SCRIPT = r"""
     var el = document.getElementById(id);
     if (!el) return;
     e.preventDefault();
-    el.click();
+    // If it's a link, navigate without a full reload for internal review pages;
+    // external schemes (https/tg) open normally. If it's a button in a form,
+    // submit via fetch.
+    if (el.tagName === "A") {
+      var href = el.getAttribute("href");
+      if (!href || href === "#") return;
+      var isInternal = href.charAt(0) === "/" || href.charAt(0) === "?";
+      if (!isInternal) {
+        location.href = href;
+      } else {
+        navigateTo(href, window.scrollY);
+      }
+    } else {
+      // It's a button: find its form and submit via fetch.
+      var form = el.closest("form");
+      if (form) {
+        submitFormViaFetch(form, el);
+      } else {
+        el.click();
+      }
+    }
   });
 })();
 """
@@ -600,7 +760,8 @@ def _badges(entry: Mapping[str, Any]) -> str:
     return "".join(chips)
 
 
-def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False) -> bytes:
+def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0) -> bytes:
+    in_person_label = "In person" + (f" ({in_person_count})" if in_person_count else "")
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -609,9 +770,14 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
 <header>
   <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
   <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
+  <a class="btn" href="{_e(_in_person_query(token))}">{_e(in_person_label)}</a>
   <span class="counts">{counts}</span>
   <span class="keys">null-first · same keys as <code>--review</code></span>
-  <form method="post" action="/fetch" style="margin-left:auto">
+  <form method="post" action="/clean-specific" style="margin-left:auto" onsubmit="return confirm('Delete every file under CV/specific, CoverLetters/specific and pdf/specific? This cannot be undone.')">
+    {_token_input(token)}
+    <button class="danger" type="submit">Clean all specific folders</button>
+  </form>
+  <form method="post" action="/fetch" style="margin-left:0">
     {_token_input(token)}
     <button class="primary" type="submit">Fetch new jobs</button>
   </form>
@@ -994,6 +1160,52 @@ def _review_query(
     return "/?" + urlencode(params)
 
 
+def _in_person_query(token: str) -> str:
+    return "/in-person?" + urlencode({"t": token})
+
+
+def _view_tabs(
+    token: str,
+    *,
+    view: str,
+    query: str = "",
+    channel: str = "",
+    deadline: str = "",
+    total_archived: int = 0,
+    total_trashed: int = 0,
+    focus_count: int = 0,
+    focus_due_count: int = 0,
+    similar_count: int = 0,
+    in_person_count: int = 0,
+) -> str:
+    active = "btn active-filter"
+    normal = "btn"
+
+    def tab(target_view: str, label: str) -> str:
+        classes = active if view == target_view else normal
+        href = _review_query(
+            token, view=target_view, query=query, channel=channel, deadline=deadline
+        )
+        return f'<a class="{classes}" href="{_e(href)}">{_e(label)}</a>'
+
+    focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
+    focus_class = active if view == "focus" or focus_due_count else normal
+    focus_href = _review_query(
+        token, view="focus", query=query, channel=channel, deadline=deadline
+    )
+    in_person_class = active if view == "in_person" else normal
+    return " ".join(
+        [
+            tab("active", "Active"),
+            tab("archive", f"Archive ({total_archived})"),
+            f'<a class="{focus_class}" href="{_e(focus_href)}">{_e(focus_label)}</a>',
+            tab("similar", f"Similar hidden ({similar_count})"),
+            f'<a class="{in_person_class}" href="{_e(_in_person_query(token))}">In person ({in_person_count})</a>',
+            tab("trash", f"Trash ({total_trashed})"),
+        ]
+    )
+
+
 def _posting_preview(text: str) -> str:
     if not text.strip():
         return "(no stored posting text — open the Telegram post and paste the full listing below)"
@@ -1094,19 +1306,11 @@ def render_review(
     focus_count: int = 0,
     focus_due_count: int = 0,
     similar_count: int = 0,
+    in_person_count: int = 0,
     error: str = "",
     paused: bool = False,
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
-    base_active = _review_query(token, view="active", query=query, channel=channel, deadline=deadline)
-    base_archive = _review_query(token, view="archive", query=query, channel=channel, deadline=deadline)
-    base_trash = _review_query(token, view="trash", query=query, channel=channel, deadline=deadline)
-    base_focus = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline)
-    base_similar = _review_query(token, view="similar", query=query, channel=channel, deadline=deadline)
-    focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
-    active_tab = "btn active-filter"
-    normal_tab = "btn"
-    focus_class = active_tab if view == "focus" or focus_due_count else normal_tab
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
     after_tomorrow = (date.fromisoformat(today) + timedelta(days=2)).isoformat()
     next_deadline = ""
@@ -1125,12 +1329,18 @@ def render_review(
         if next_deadline else
         '<span class="btn disabled" aria-disabled="true" title="Choose a deadline date first">Next day →</span>'
     )
-    tabs = (
-        f'<a class="{active_tab if view == "active" else normal_tab}" href="{_e(base_active)}">Active</a> '
-        f'<a class="{active_tab if view == "archive" else normal_tab}" href="{_e(base_archive)}">Archive ({total_archived})</a> '
-        f'<a class="{focus_class}" href="{_e(base_focus)}">{_e(focus_label)}</a> '
-        f'<a class="{active_tab if view == "similar" else normal_tab}" href="{_e(base_similar)}">Similar hidden ({similar_count})</a> '
-        f'<a class="{active_tab if view == "trash" else normal_tab}" href="{_e(base_trash)}">Trash ({total_trashed})</a>'
+    tabs = _view_tabs(
+        token,
+        view=view,
+        query=query,
+        channel=channel,
+        deadline=deadline,
+        total_archived=total_archived,
+        total_trashed=total_trashed,
+        focus_count=focus_count,
+        focus_due_count=focus_due_count,
+        similar_count=similar_count,
+        in_person_count=in_person_count,
     )
     undo_control = (
         _action_form(
@@ -1251,6 +1461,14 @@ def render_review(
     archive_action = "restore_open" if archived else "archive_open"
     similar_ids = list(_value(row, "_similar_ids", []) or [])
     has_similars = len(similar_ids) > 1
+    apply_mode = str(_value(row, "apply_mode", "") or "online")
+    apply_chip = '<span class="chip warn">in person</span>' if apply_mode == "in_person" else ""
+    apply_mode_control = "" if trashed else _action_form(
+        row_id, token, view, query, channel, deadline,
+        action="set_online" if apply_mode == "in_person" else "set_in_person",
+        label="Mark as online application" if apply_mode == "in_person" else "Mark as in-person application",
+        button_id="act-apply-mode", kind="accent",
+    )
     archive_label = (
         "Restore this post only" if archived and has_similars
         else "Restore + open next (z)" if archived
@@ -1314,7 +1532,7 @@ def render_review(
         else:
             group_controls = _action_form(
                 row_id, token, view, query, channel, deadline,
-                action="trash_similar", label=f"Trash all similar ({len(similar_ids)})",
+                action="trash_similar", label=f"Trash all similar ({len(similar_ids)}) (t)",
                 button_id="act-trash-similar", kind="danger",
             )
             if archived:
@@ -1330,7 +1548,7 @@ def render_review(
                     button_id="act-archive-similar", kind="success",
                 )
 
-    status_controls = archive_control + focus_control + similarity_control
+    status_controls = archive_control + focus_control + similarity_control + apply_mode_control
     status_group = (
         f'<section class="action-group"><span class="action-group-label">Job status</span>'
         f'<div class="action-buttons">{status_controls}</div></section>'
@@ -1395,7 +1613,7 @@ def render_review(
       <label class="note-field" for="applied-date">Applied date
         <input id="applied-date" type="date" name="applied_date" value="{_e(applied_date_value)}">
       </label>
-      <span class="sub">Applied jobs move to Archive and leave the active list.</span>
+      <span class="sub">Applied jobs move to Archive, along with their similar posts, and leave the active list.</span>
     </div>
 '''
     telegram_content = f"""
@@ -1427,11 +1645,15 @@ def render_review(
         )
 
     artifacts = ""
-    if entry.get("artifacts"):
+    existing_artifacts = _existing_artifacts(entry)
+    if existing_artifacts:
+        job_page = f"/job/{_e(_value(row, 'id'))}?t={quote(token)}"
         items = _artifact_action_items(
-            entry["artifacts"], token, f"/job/{_e(_value(row, 'id'))}/open-artifact"
+            existing_artifacts, token, f"/job/{_e(_value(row, 'id'))}/open-artifact", referer=job_page
         )
-        artifacts = f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
+        artifacts = (
+            f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
+        )
 
     posted = _day(_value(row, "message_date")) or "unknown"
     deadline_value = str(_value(row, "deadline", "") or "")[:10]
@@ -1558,6 +1780,7 @@ def render_review(
 <div class="card job-details">
   <div class="row job-heading">
     <span class="channel">{_e(_value(row, "chat_title"))}</span>
+    {apply_chip}
     {_badges(entry)}
     {similar_controls}
   </div>
@@ -1589,6 +1812,7 @@ def render_review(
   </p>
   <form method="post" action="/job/{_e(row_id)}/run">
     {_hidden_filters(token, view, query, channel, deadline)}
+    <input type="hidden" name="similar_ids" value="{_e(','.join(str(item) for item in similar_ids))}">
     <label class="posting-label" for="posting-input">Full job posting</label>
     <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
     {note_status_controls}
@@ -1628,6 +1852,122 @@ def render_review(
         token=token,
         counts=counts,
         auto_open=auto_open and bool(deep or link),
+        in_person_count=in_person_count,
+    )
+
+
+def render_in_person(
+    *,
+    token: str,
+    rows: list[Mapping[str, Any]],
+    message: str = "",
+    total_saved: int = 0,
+    total_archived: int = 0,
+    total_trashed: int = 0,
+    focus_count: int = 0,
+    focus_due_count: int = 0,
+    in_person_count: int = 0,
+) -> bytes:
+    counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
+    tabs = _view_tabs(
+        token,
+        view="in_person",
+        total_archived=total_archived,
+        total_trashed=total_trashed,
+        focus_count=focus_count,
+        focus_due_count=focus_due_count,
+        in_person_count=in_person_count,
+    )
+    notice = (
+        f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
+        if message else ""
+    )
+    back_to_active = _review_query(token, view="active")
+    cards: list[str] = []
+    for row in rows:
+        row_id = _value(row, "id")
+        entry = pipeline.entry_for(pipeline.state_key(row))
+        title = (
+            _post_title(row)
+            or str(_value(row, "matched"))
+            or str(_value(row, "chat_title"))
+            or f"Job {row_id}"
+        )
+        link = _link(row)
+        job_page = f"/job/{_e(row_id)}?t={quote(token)}"
+        artifacts = _existing_artifacts(entry)
+        if artifacts:
+            items = _artifact_action_items(
+                artifacts,
+                token,
+                f"/job/{_e(row_id)}/open-artifact",
+                referer=_in_person_query(token),
+            )
+            artifact_block = (
+                '<div class="artifact-block"><strong>Tailored documents</strong>'
+                f'<ul class="artifact-list">{items}</ul></div>'
+            )
+        else:
+            artifact_block = (
+                '<p class="sub">No tailored documents saved yet. Open the job page and use '
+                '“Tailor CV + cover letter”.</p>'
+            )
+        mark_online = f'''
+<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="in_person">
+  <input type="hidden" name="return_view" value="in_person">
+  <button name="action" value="set_online">Mark as online</button>
+</form>'''
+        archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
+        link_cell = (
+            f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>'
+            if link else "(no stored link)"
+        )
+        cards.append(f'''
+<article class="card in-person-card" data-job-id="{_e(row_id)}">
+  <div class="row job-heading">
+    <span class="channel">{_e(_value(row, "chat_title"))}</span>
+    <span class="chip warn">in person</span>{archived_chip}
+    <strong style="margin-left:6px">{_e(title)}</strong>
+  </div>
+  <dl class="meta" style="margin-top:8px">
+    <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
+    <dt>posted</dt><dd>{_e(_day(_value(row, "message_date")) or "unknown")}</dd>
+    <dt>telegram</dt><dd>{link_cell}</dd>
+  </dl>
+  {artifact_block}
+  <div class="row" style="margin-top:10px">
+    <a class="btn primary" href="{_e(job_page)}">Open job page</a>
+    {mark_online}
+  </div>
+</article>''')
+
+    if cards:
+        content = "".join(cards)
+    else:
+        content = (
+            '<div class="empty"><p>No in-person applications yet.</p>'
+            '<p class="sub">Open a job from the review list and choose '
+            '“Mark as in-person application”. Jobs stay online unless you mark them.</p>'
+            f'<p><a class="btn primary" href="{_e(back_to_active)}">Back to Active</a></p></div>'
+        )
+    body = f'''
+<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>
+{notice}
+<section class="card">
+  <h2>In-person applications</h2>
+  <p class="sub">{len(rows)} job(s) marked for an in-person application, with their tailored documents.
+  Every other job is treated as an online application.</p>
+</section>
+{content}
+'''
+    return _layout(
+        "In person applications · JobSaver",
+        body,
+        token=token,
+        counts=counts,
+        in_person_count=in_person_count,
     )
 
 
@@ -1763,6 +2103,23 @@ def render_run(
     status = run["status"]
     lines = "\n".join(run["lines"][-400:])
     elapsed = run.get("seconds")
+    run_id_val = run.get("id") or ""
+    run_id = _e(run_id_val)
+    changed = run.get("changed") or []
+    # Drop files that have been deleted from disk (e.g. via the Clean button)
+    # so the list reflects what actually still exists.
+    existing_changed: list[str] = []
+    for item in changed:
+        candidate = Path(item).expanduser()
+        if not candidate.is_absolute():
+            candidate = pipeline.VAULT_ROOT / candidate
+        try:
+            if candidate.resolve(strict=True).is_file():
+                existing_changed.append(item)
+        except OSError:
+            pass
+    changed = existing_changed
+
     if status in {"running", "queued"}:
         refresh = '<meta http-equiv="refresh" content="2">'
         if status == "running":
@@ -1770,18 +2127,40 @@ def render_run(
         elif status == "queued":
             heading = f"Queued {_e(run['kind'])} · position {int(run.get('queue_position') or 2)}"
         result = ""
+        action_buttons = ""
     else:
         refresh = ""
-        heading = f"Finished — {_e(run['kind'])}"
-        color = "#a6e3b8" if run.get("ok") else "#ffb4b4"
+        ok = bool(run.get("ok"))
+        color = "#a6e3b8" if ok else "#ffb4b4"
         summary = run.get("summary") or ""
-        changed = run.get("changed") or []
-        run_id = _e(run.get("id") or "")
-        items = _artifact_action_items(changed, token, f"/run/{run_id}/open")
+        heading = f"Finished — {_e(run['kind'])}"
+        run_page = f"/run/{run_id}?t={quote(token)}"
+        items = _artifact_action_items(changed, token, f"/run/{run_id}/open", referer=run_page)
         result = (
             f'<div class="card" style="border-color:{color};color:{color}">{_e(summary)}</div>'
             + (f'<div class="card"><strong>Files written or changed</strong><ul class="artifact-list">{items}</ul></div>' if items else "")
         )
+
+        # --- action buttons for finished runs ---
+        retry_btn = ""
+        if status == "failed" and run.get("action"):
+            retry_btn = f'''
+<form method="post" action="/run/{run_id}/retry" style="margin:8px 0">
+  {_token_input(token)}
+  <button class="primary" type="submit">Retry / rerun this tailoring</button>
+</form>'''
+
+        clean_all_btn = ""
+
+        move_desktop_btn = ""
+        if changed:
+            move_desktop_btn = f'''
+<form method="post" action="/run/{run_id}/move-to-desktop" style="margin:8px 0">
+  {_token_input(token)}
+  <button class="accent" type="submit">Copy CV + cover-letter PDF to Desktop/tailored</button>
+</form>'''
+
+        action_buttons = retry_btn + clean_all_btn + move_desktop_btn
 
     back = (
         _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id)
@@ -1798,12 +2177,29 @@ def render_run(
     elif status == "cancelled":
         result = '<div class="card">This queued task was cancelled. No agent files were changed.</div>'
 
+    # --- posting text shown at the top for analysis ---
+    posting_text = run.get("posting") or ""
+    posting_block = ""
+    if posting_text:
+        preview_lines = posting_text.splitlines()[:80]
+        posting_preview = "\n".join(preview_lines)
+        if len(posting_text.splitlines()) > 80:
+            posting_preview += "\n… (truncated)"
+        posting_block = f'''
+<div class="card">
+  <div class="row"><strong>Job posting (pasted)</strong><span class="sub">the text sent to the agent — for reference while the run runs</span></div>
+  <pre class="show">{_e(posting_preview)}</pre>
+</div>
+'''
+
     body = f"""
 {refresh}
 <p class="muted"><a href="{back}">← back to the review</a></p>
 <h2 style="font-size:16px;margin:8px 0 12px">{heading}</h2>
+{posting_block}
 {queue_notice}
 {cancel}
+{action_buttons}
 {result}
 <pre class="log">{_e(lines) or '(no output yet)'}</pre>
 <div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
@@ -1829,9 +2225,50 @@ def _artifact_open_label(path: str) -> str:
     }.get(suffix, "Open file")
 
 
-def _artifact_action_items(paths: list[str], token: str, endpoint: str) -> str:
+def _existing_artifacts(entry: Mapping[str, Any]) -> list[str]:
+    """Artifacts recorded for a job that still exist on disk."""
+    existing: list[str] = []
+    for item in entry.get("artifacts") or []:
+        candidate = Path(str(item)).expanduser()
+        if not candidate.is_absolute():
+            candidate = pipeline.VAULT_ROOT / candidate
+        try:
+            if candidate.resolve(strict=True).is_file():
+                existing.append(str(item))
+        except OSError:
+            pass
+    return existing
+
+
+def _clean_job_generated_files(row: Mapping[str, Any]) -> list[str]:
+    """Delete the generated files for one saved job and clear its state entry.
+
+    Used when a job is moved to Trash: tailored documents, the job note and the
+    stored posting should not linger after the post is deleted.
+    """
+    key = pipeline.state_key(row)
+    entry = pipeline.entry_for(key)
+    if not entry:
+        return []
+    deleted = pipeline.clean_generated_for_entry(entry)
+    pipeline.record(key, artifacts=[], posting=None, note=None)
+    return deleted
+
+
+def _parse_similar_ids(raw: str) -> list[int]:
+    """Parse a comma-separated list of similar-post database ids."""
+    ids: list[int] = []
+    for chunk in str(raw or "").replace(" ", "").split(","):
+        if chunk.isdigit():
+            value = int(chunk)
+            if value not in ids:
+                ids.append(value)
+    return ids
+
+
+def _artifact_action_items(paths: list[str], token: str, endpoint: str, referer: str = "") -> str:
     return "".join(
-        f'<li class="artifact-item"><code>{_e(item)}</code><div class="artifact-actions">'
+        f'<li class="artifact-item" data-path="{_e(item)}"><code>{_e(item)}</code><div class="artifact-actions">'
         f'<form method="post" action="{endpoint}">{_token_input(token)}'
         f'<input type="hidden" name="path" value="{_e(item)}">'
         '<input type="hidden" name="action" value="file">'
@@ -1840,6 +2277,10 @@ def _artifact_action_items(paths: list[str], token: str, endpoint: str) -> str:
         f'<input type="hidden" name="path" value="{_e(item)}">'
         '<input type="hidden" name="action" value="folder">'
         '<button type="submit">Open folder</button></form>'
+        f'<form method="post" action="/clean-artifact">{_token_input(token)}'
+        f'<input type="hidden" name="path" value="{_e(item)}">'
+        f'<input type="hidden" name="referer" value="{_e(referer)}">'
+        '<button class="danger" type="submit" style="min-height:34px;padding:4px 8px;font-size:12px">Clean</button></form>'
         '</div></li>'
         for item in paths
     )
@@ -1869,6 +2310,14 @@ class _Run:
         self.task: dict[str, Any] | None = None
         self.queue_position = 0
         self.lock = threading.Lock()
+        # Retry support: remember what was asked so a failed run can be re-launched.
+        self.action: str = ""
+        self.posting: str = ""
+        self.run_status: str = ""
+        self.applied_date: str = ""
+        # Similar-post ids in the same group as this job; used to archive the
+        # whole group when the job is marked applied.
+        self.similar_ids: list[int] = []
 
     def add(self, text: str) -> None:
         with self.lock:
@@ -1892,6 +2341,11 @@ class _Run:
                 "error": self.error,
                 "queue_position": self.queue_position,
                 "seconds": time.monotonic() - self.started,
+                "action": self.action,
+                "posting": self.posting,
+                "run_status": self.run_status,
+                "applied_date": self.applied_date,
+                "similar_ids": list(self.similar_ids),
             }
 
 
@@ -1945,9 +2399,10 @@ def _run_agent(
     action: str,
     status: str = "",
     applied_date: str = "",
+    similar_ids: list[int] | None = None,
 ) -> None:
     with AGENT_LOCK:
-        _run_agent_locked(config, run, row, body, action, status, applied_date)
+        _run_agent_locked(config, run, row, body, action, status, applied_date, similar_ids)
 
 
 def _note_outcome_succeeded(outcome: pipeline.RunOutcome) -> bool:
@@ -2126,6 +2581,7 @@ def _run_agent_locked(
     action: str,
     status: str = "",
     applied_date: str = "",
+    similar_ids: list[int] | None = None,
 ) -> None:
     original = pipeline.safe_print
     pipeline.safe_print = _capture_into(run, original)
@@ -2151,6 +2607,7 @@ def _run_agent_locked(
         letter_only = action == "letter"
         archive_summary = ""
         archive_error = ""
+        archived_count = 0
         if action in ("tailor", "letter"):
             if key:
                 pipeline.record(
@@ -2209,10 +2666,29 @@ def _run_agent_locked(
                     note_at=pipeline.now_iso(),
                 )
             if note_success and status == "applied" and row is not None:
+                group_ids: list[int] = []
+                for item in similar_ids or []:
+                    try:
+                        group_ids.append(int(item))
+                    except (TypeError, ValueError):
+                        continue
+                current_id_value = int(row["id"])
+                if current_id_value not in group_ids:
+                    group_ids.insert(0, current_id_value)
                 with Store(config.database) as store:
-                    store.archive_saved(row["chat_id"], row["message_id"], archived=True)
-                    store.clear_focus(row["chat_id"], row["message_id"])
-                pipeline.safe_print("  archived: applied jobs are removed from the active review list")
+                    targets = {int(item["id"]): item for item in store.saved_rows_by_ids(group_ids)}
+                    if current_id_value not in targets:
+                        targets[current_id_value] = row
+                    for job_id in group_ids:
+                        target = targets.get(job_id)
+                        if target is None or _value(target, "deleted_at", None):
+                            continue
+                        store.archive_saved(target["chat_id"], target["message_id"], archived=True)
+                        store.clear_focus(target["chat_id"], target["message_id"])
+                        archived_count += 1
+                pipeline.safe_print(
+                    f"  archived: {archived_count} applied job(s) removed from the active review list"
+                )
 
         operation_ok = note_success if is_note_action else outcome.ok and not archive_error
         run.ok = operation_ok
@@ -2226,7 +2702,13 @@ def _run_agent_locked(
                 else f"{outcome.agent}: no note was created or updated in {outcome.seconds:.0f}s"
             )
         if operation_ok and status == "applied" and is_note_action and row is not None:
-            run.summary += " · moved to Archive; removed from the active list"
+            if archived_count > 1:
+                run.summary += (
+                    f" · moved {archived_count} jobs (the applied post and its "
+                    "similar posts) to Archive; removed from the active list"
+                )
+            else:
+                run.summary += " · moved to Archive; removed from the active list"
         run.changed = outcome.changed
         if operation_ok:
             run.status = "done"
@@ -2314,7 +2796,7 @@ def _run_queued_agent(
         _run_agent(
             config, run, task.get("row"), str(task.get("posting") or ""),
             str(task.get("action") or ""), str(task.get("status") or ""),
-            str(task.get("applied_date") or ""),
+            str(task.get("applied_date") or ""), list(task.get("similar_ids") or []),
         )
     finally:
         with server.runs_lock:
@@ -2350,6 +2832,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(body)
+
+    def _json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8")
 
     def _redirect(self, location: str) -> None:
         self.send_response(303)
@@ -2425,6 +2911,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             if method == "GET" and path == "/":
                 self._review(params, token)
+            elif method == "GET" and path == "/in-person":
+                self._in_person(params, token)
             elif method == "GET" and path == "/analysis":
                 self._analysis(params, token)
             elif method == "POST" and path == "/analysis/rules/action":
@@ -2459,6 +2947,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._open_run_artifact(path, form, token)
             elif method == "POST" and path.startswith("/run/") and path.endswith("/cancel"):
                 self._cancel_queued_run(path, token)
+            elif method == "POST" and path.startswith("/run/") and path.endswith("/retry"):
+                self._retry_run(path, form, token)
+            elif method == "POST" and path.startswith("/run/") and path.endswith("/move-to-desktop"):
+                self._move_to_desktop(path, form, token)
+            elif method == "POST" and path == "/clean-specific":
+                self._clean_specific(form, token)
+            elif method == "POST" and path == "/clean-artifact":
+                self._clean_artifact(form, token)
             else:
                 self._error_page(404, "No such page.", token)
         except ConnectionError:
@@ -2472,6 +2968,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _queue_agent_run(
         self, run: _Run, row: Mapping[str, Any] | None, posting: str,
         action: str, status: str = "", applied_date: str = "",
+        similar_ids: list[int] | None = None,
     ) -> None:
         run.task = {
             "row": dict(row) if row is not None else None,
@@ -2479,7 +2976,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "action": action,
             "status": status,
             "applied_date": applied_date,
+            "similar_ids": list(similar_ids or []),
         }
+        run.action = action
+        run.posting = posting
+        run.run_status = status
+        run.applied_date = applied_date
+        run.similar_ids = list(similar_ids or [])
         with self.server.runs_lock:
             self.server.runs[run.id] = run
             self.server.write_queue.append(run.id)
@@ -2492,17 +2995,91 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with self.server.runs_lock:
             run = self.server.runs.get(run_id)
             if run is None:
-                self._error_page(404, "That queued task is no longer available.", token)
+                self._json(404, {"ok": False, "error": "That queued task is no longer available."})
                 return
             if run_id not in self.server.write_queue:
-                self._error_page(409, "A task that has started cannot be cancelled from this page.", token)
+                self._json(409, {"ok": False, "error": "A task that has started cannot be cancelled from this page."})
                 return
             self.server.write_queue.remove(run_id)
             run.status = "cancelled"
             next_task = _promote_write_queue_locked(self.server)
         if next_task is not None:
             _start_queued_agent(self.server, *next_task)
-        self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
+        self._json(200, {"ok": True, "status": "cancelled", "run_id": run_id})
+
+    def _retry_run(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Re-launch a finished (failed or done) run with the same parameters."""
+        run_id = path[len("/run/") : -len("/retry")]
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+        if run is None:
+            self._json(404, {"ok": False, "error": "That run is not in this session."})
+            return
+        if not run.action:
+            self._json(400, {"ok": False, "error": "This run cannot be retried (no action recorded)."})
+            return
+
+        # Re-create the row mapping from the stored task if we have a row_id.
+        row = None
+        if run.row_id is not None:
+            row = self._row(str(run.row_id))
+
+        self._launch(
+            row,
+            run.posting,
+            run.action,
+            token,
+            run.view,
+            query=run.query,
+            channel=run.channel,
+            deadline=run.deadline,
+            status=run.run_status,
+            applied_date=run.applied_date,
+            similar_ids=run.similar_ids,
+        )
+        self._json(200, {"ok": True, "status": "queued", "run_id": run_id, "action": run.action})
+
+    def _move_to_desktop(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Copy the CV PDF and cover-letter PDF from a finished run to Desktop/tailored."""
+        run_id = path[len("/run/") : -len("/move-to-desktop")]
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+        if run is None or run.status in {"running", "queued"}:
+            self._json(404, {"ok": False, "error": "That finished run is not available."})
+            return
+        changed = run.changed or []
+        if not changed:
+            self._json(400, {"ok": False, "error": "This run produced no files to copy."})
+            return
+        try:
+            copied, target_dir = pipeline.move_to_desktop_tailored(changed)
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"Could not copy to Desktop/tailored: {exc}"})
+            return
+        msg = (
+            f"Copied {len(copied)} file(s) to {target_dir}: " + ", ".join(copied)
+            if copied else "No CV or cover-letter PDF was found in this run's output."
+        )
+        self._json(200, {"ok": True, "msg": msg, "copied": copied, "target_dir": target_dir})
+
+    def _clean_specific(self, form: Mapping[str, str], token: str) -> None:
+        """Delete every file under CV/specific, CoverLetters/specific and pdf/specific."""
+        deleted = pipeline.clean_specific_folders()
+        msg = (
+            f"Deleted {len(deleted)} file(s) from the specific folders."
+            if deleted else "The specific folders were already empty."
+        )
+        self._json(200, {"ok": True, "msg": msg, "deleted": deleted})
+
+    def _clean_artifact(self, form: Mapping[str, str], token: str) -> None:
+        """Delete a single artifact file."""
+        relative = form.get("path", "")
+        if not relative:
+            self._json(400, {"ok": False, "error": "No file path provided."})
+            return
+        ok = pipeline.clean_artifact(relative)
+        msg = f"Deleted {_e(relative)}." if ok else f"Could not delete {_e(relative)}."
+        self._json(200, {"ok": ok, "msg": msg, "path": relative})
 
     def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:
         try:
@@ -2522,7 +3099,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             f"(deadline at least {weeks} weeks ago; through {cutoff})."
         )
         destination = _review_query(token, view="active")
-        self._redirect(destination + "&" + urlencode({"msg": message}))
+        self._json(200, {"ok": True, "msg": message, "redirect": destination + "&" + urlencode({"msg": message})})
 
     def _queue(
         self, view: str, query: str, channel: str, deadline: str = "",
@@ -2616,6 +3193,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with self._store() as store:
             focus_count = store.count_focus()
             focus_due_count = store.count_focus_due(today)
+            in_person_count = store.count_in_person()
         row, index = (None, 0) if paused else self._pick(rows, wanted_id)
         entry: Mapping[str, Any] = {}
         posting = ""
@@ -2663,6 +3241,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count=focus_count,
             focus_due_count=focus_due_count,
             similar_count=similar_count,
+            in_person_count=in_person_count,
             message=message,
             undo_id=undo_id,
             paused=paused,
@@ -2717,6 +3296,29 @@ class ReviewHandler(BaseHTTPRequestHandler):
             undo_id=params.get("undo", "") if params.get("undo", "").isdigit() else "",
             paused=params.get("done") == "1",
         )
+
+    def _in_person(self, params: Mapping[str, str], token: str) -> None:
+        today = datetime.now(self.server.config.scan.tz).date().isoformat()
+        with self._store() as store:
+            rows = list(store.in_person_jobs())
+            total_saved = store.count_saved()
+            total_archived = store.count_archived()
+            total_trashed = store.count_trashed()
+            focus_count = store.count_focus()
+            focus_due_count = store.count_focus_due(today)
+            in_person_count = store.count_in_person()
+        body = render_in_person(
+            token=token,
+            rows=rows,
+            message=params.get("msg", ""),
+            total_saved=total_saved,
+            total_archived=total_archived,
+            total_trashed=total_trashed,
+            focus_count=focus_count,
+            focus_due_count=focus_due_count,
+            in_person_count=in_person_count,
+        )
+        self._send(200, body)
 
     def _analysis(self, params: Mapping[str, str], token: str, message: str = "") -> None:
         decision = params.get("decision", "")
@@ -2775,23 +3377,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self.server.config.filters.rules = rules
             with self._store() as store:
                 updated = store.reevaluate_scan_audit(new_matcher)
-        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Saved {len(rules)} rules and reevaluated {updated} posts with keyword fallback.'})}")
+        self._json(200, {"ok": True, "msg": f"Saved {len(rules)} rules and reevaluated {updated} posts.", "redirect": f"/analysis?{urlencode({'t': token, 'msg': f'Saved {len(rules)} rules and reevaluated {updated} posts with keyword fallback.'})}"})
 
     def _reevaluate_analysis(self, token: str) -> None:
         with self.server.analysis_lock:
             matcher = KeywordMatcher(self.server.config.filters)
             with self._store() as store:
                 updated = store.reevaluate_scan_audit(matcher)
-        self._redirect(f"/analysis?{urlencode({'t': token, 'msg': f'Reevaluated {updated} posts with keyword fallback rules.'})}")
+        self._json(200, {"ok": True, "msg": f"Reevaluated {updated} posts.", "redirect": f"/analysis?{urlencode({'t': token, 'msg': f'Reevaluated {updated} posts with keyword fallback rules.'})}"})
 
     def _save_score_threshold(self, form: Mapping[str, str], token: str) -> None:
         try:
             minimum_score = float(form.get("minimum_score", ""))
         except (TypeError, ValueError):
-            self._error_page(400, "Choose a score from 0.00 to 1.00.", token)
+            self._json(400, {"ok": False, "error": "Choose a score from 0.00 to 1.00."})
             return
         if not 0.0 <= minimum_score <= 1.0:
-            self._error_page(400, "Choose a score from 0.00 to 1.00.", token)
+            self._json(400, {"ok": False, "error": "Choose a score from 0.00 to 1.00."})
             return
         minimum_score = round(minimum_score, 2)
         with self.server.analysis_lock:
@@ -2803,7 +3405,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     "ai_filter",
                 )
             except ConfigFileError as exc:
-                self._error_page(400, f"Score cutoff was not saved: {exc}", token)
+                self._json(400, {"ok": False, "error": f"Score cutoff was not saved: {exc}"})
                 return
             self.server.config.ai_filter.minimum_score = minimum_score
             with self._store() as store:
@@ -2813,7 +3415,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             f"{changed['active']} jobs ({changed['added']} newly added; "
             f"{changed['hidden']} below cutoff)."
         )
-        self._redirect(f"/?{urlencode({'t': token, 'msg': msg})}")
+        self._json(200, {"ok": True, "msg": msg, "redirect": f"/?{urlencode({'t': token, 'msg': msg})}"})
 
     def _analysis_item_action(self, path: str, form: Mapping[str, str], token: str) -> None:
         try:
@@ -2830,10 +3432,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
                 msg = "Post added to the active review list." if saved_id else "Only currently included posts can be added."
             elif action == "trash":
+                audit = store.get_scan_audit(audit_id)
+                saved = (
+                    store.find_saved(int(audit["chat_id"]), int(audit["message_id"]))
+                    if audit else None
+                )
                 changed = store.trash_scan_audit_post(audit_id)
                 msg = "False positive moved to Trash; audit history was kept." if changed else "No active local job was changed."
                 if changed:
                     undo_id = audit_id
+                    if saved is not None:
+                        _clean_job_generated_files(saved)
             elif action == "undo_trash":
                 audit = store.get_scan_audit(audit_id)
                 saved = (
@@ -2846,7 +3455,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
                 msg = "Trash undone; the job was restored." if changed else "This job is no longer in Trash."
             else:
-                self._error_page(400, "Unknown analysis action.", token)
+                self._json(400, {"ok": False, "error": "Unknown analysis action."})
                 return
         params = {
             "t": token, "msg": msg,
@@ -2856,7 +3465,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         }
         if undo_id:
             params["undo"] = str(undo_id)
-        self._redirect(f"/analysis?{urlencode(params)}")
+        self._json(200, {"ok": True, "msg": msg, "redirect": f"/analysis?{urlencode(params)}"})
 
     def _rescan_analysis(self, form: Mapping[str, str], token: str) -> None:
         try:
@@ -2879,7 +3488,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             target=_run_audit_range, args=(self.server.config, run, start, end),
             daemon=True, name="jobsaver-rule-audit",
         ).start()
-        self._redirect(f"/run/{run.id}?t={quote(token)}")
+        self._json(200, {"ok": True, "status": "running", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _row(self, row_id: str) -> Optional[Any]:
         try:
@@ -2933,7 +3542,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 "This post will stay separate from similar groups."
                 if keep_separate else "Automatic similar-post grouping is back on."
             )
-            self._redirect(destination + "&" + urlencode({"msg": msg}))
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
         if action == "set_deadline":
             raw_deadline = form.get("deadline", "").strip()
@@ -2941,7 +3550,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 try:
                     raw_deadline = date.fromisoformat(raw_deadline).isoformat()
                 except ValueError:
-                    self._error_page(400, "Enter a valid deadline date.", token)
+                    self._json(400, {"ok": False, "error": "Enter a valid deadline date."})
                     return
             with self._store() as store:
                 store.update_deadline(
@@ -2950,11 +3559,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             destination = _review_query(
                 token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id
             )
-            self._redirect(
-                destination
-                + "&"
-                + urlencode({"msg": "Deadline updated. The review order is refreshed."})
-            )
+            self._json(200, {"ok": True, "msg": "Deadline updated.", "redirect": destination + "&" + urlencode({"msg": "Deadline updated. The review order is refreshed."})})
             return
         if action == "set_reminder":
             raw_reminder = form.get("remind_on", "").strip()
@@ -2962,12 +3567,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 try:
                     raw_reminder = date.fromisoformat(raw_reminder).isoformat()
                 except ValueError:
-                    self._error_page(400, "Enter a valid reminder date.", token)
+                    self._json(400, {"ok": False, "error": "Enter a valid reminder date."})
                     return
             with self._store() as store:
                 store.set_focus_reminder(row["chat_id"], row["message_id"], raw_reminder or None)
             msg = "Reminder updated." if raw_reminder else "Reminder cleared."
-            self._redirect(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": msg}))
+            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": msg})})
             return
         if action == "toggle_focus":
             currently_focused = bool(row["focus_at"])
@@ -2980,23 +3585,34 @@ class ReviewHandler(BaseHTTPRequestHandler):
             else:
                 destination = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id)
             msg = "Removed from Focus." if currently_focused else "Added to Focus."
-            self._redirect(destination + "&" + urlencode({"msg": msg}))
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action in {"set_in_person", "set_online"}:
+            mode = "in_person" if action == "set_in_person" else "online"
+            with self._store() as store:
+                store.set_apply_mode(row["chat_id"], row["message_id"], mode)
+            msg = (
+                "Marked as an in-person application."
+                if mode == "in_person"
+                else "Marked as an online application."
+            )
+            if form.get("return_view") == "in_person":
+                destination = _in_person_query(token)
+            else:
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, row_id=current_id,
+                )
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
         if action == "undo_trash":
             with self._store() as store:
                 restored = store.restore_deleted(row["chat_id"], row["message_id"])
             if not restored:
-                self._error_page(409, "This job is no longer in Trash.", token)
+                self._json(409, {"ok": False, "error": "This job is no longer in Trash."})
                 return
             restore_view = "focus" if row["focus_at"] and not row["archived_at"] else ("archive" if row["archived_at"] else "active")
-            self._redirect(
-                _review_query(
-                    token, view=restore_view, query=form.get("q", ""),
-                    channel=form.get("channel", ""), deadline=deadline, row_id=current_id,
-                )
-                + "&"
-                + urlencode({"msg": "Trash undone. Job restored."})
-            )
+            self._json(200, {"ok": True, "msg": "Trash undone. Job restored.", "redirect": _review_query(token, view=restore_view, query=form.get("q", ""), channel=form.get("channel", ""), deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": "Trash undone. Job restored."})})
             return
         rows, _saved, _archived, _trashed, _similar = self._queue(
             view, query, channel, deadline, selected_id=str(current_id)
@@ -3014,11 +3630,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
         with self._store() as store:
             if action == "trash_similar":
-                changed = sum(
-                    store.delete_saved(item["chat_id"], item["message_id"])
-                    for item in group_rows
-                )
+                changed = 0
+                cleaned = 0
+                for item in group_rows:
+                    if store.delete_saved(item["chat_id"], item["message_id"]):
+                        changed += 1
+                        cleaned += len(_clean_job_generated_files(item))
                 message = f"Moved {changed} similar post(s) to Trash."
+                if cleaned:
+                    message += f" Removed {cleaned} generated file(s)."
             elif action == "archive_similar":
                 changed = sum(
                     store.archive_saved(item["chat_id"], item["message_id"], archived=True)
@@ -3052,21 +3672,24 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
                 if changed:
                     undo_id = str(current_id)
+                    cleaned = len(_clean_job_generated_files(row))
+                    if cleaned:
+                        message += f" Removed {cleaned} generated file(s)."
             elif action in {"restore_trash", "restore_trash_open"}:
                 store.restore_deleted(row["chat_id"], row["message_id"])
                 message = "Restored from Trash."
             elif action in {"next", "next_open"}:
                 message = ""
             else:
-                self._error_page(400, f"Unknown action {action!r}.", token)
+                self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
                 return
 
-        # CLI never wraps: after the last post the walk ends.
+        # Build the destination URL for the client to navigate to.
         if following is None:
             query_args = {"msg": message or "End of the queue."}
             if undo_id:
                 query_args["undo"] = undo_id
-            self._redirect(
+            destination = (
                 _review_query(
                     token,
                     view=view,
@@ -3078,22 +3701,23 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 + "&"
                 + urlencode(query_args)
             )
-            return
-        query_args = {"msg": message} if message else {}
-        if undo_id:
-            query_args["undo"] = undo_id
-        self._redirect(
-            _review_query(
-                token,
-                view=view,
-                query=query,
-                channel=channel,
-                deadline=deadline,
-                row_id=following,
-                open_next=open_next,
+        else:
+            query_args = {"msg": message} if message else {}
+            if undo_id:
+                query_args["undo"] = undo_id
+            destination = (
+                _review_query(
+                    token,
+                    view=view,
+                    query=query,
+                    channel=channel,
+                    deadline=deadline,
+                    row_id=following,
+                    open_next=open_next,
+                )
+                + (("&" + urlencode(query_args)) if query_args else "")
             )
-            + (("&" + urlencode(query_args)) if query_args else "")
-        )
+        self._json(200, {"ok": True, "msg": message, "redirect": destination})
 
     def _start_run(self, path: str, form: Mapping[str, str], token: str) -> None:
         row_id = path[len("/job/") : -len("/run")]
@@ -3135,11 +3759,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 daemon=True,
                 name="jobsaver-check-documented",
             ).start()
-            self._redirect(f"/run/{run.id}?t={quote(token)}")
+            self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
             return
 
         if action not in {"tailor", "letter", "note", "note_applied", "note_update"}:
-            self._error_page(400, f"Unknown action {action!r}.", token)
+            self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
             return
 
         posting = form.get("posting", "")
@@ -3153,17 +3777,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if action in {"note", "note_applied", "note_update"}:
             allowed_statuses = pipeline.note_status_options()
             if status not in allowed_statuses:
-                self._error_page(400, "Choose a job note status from the list.", token)
+                self._json(400, {"ok": False, "error": "Choose a job note status from the list."})
                 return
             if status in SUBMITTED_STATUSES:
                 if not applied_date:
-                    self._error_page(400, "Choose the application date for this submitted status.", token)
+                    self._json(400, {"ok": False, "error": "Choose the application date for this submitted status."})
                     return
                 try:
                     if date.fromisoformat(applied_date).isoformat() != applied_date:
                         raise ValueError
                 except ValueError:
-                    self._error_page(400, "Enter a valid application date.", token)
+                    self._json(400, {"ok": False, "error": "Enter a valid application date."})
                     return
             else:
                 applied_date = ""
@@ -3178,16 +3802,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
             deadline=form.get("filter_deadline", ""),
             status=status,
             applied_date=applied_date,
+            similar_ids=_parse_similar_ids(form.get("similar_ids", "")),
         )
 
     def _start_paste(self, form: Mapping[str, str], token: str) -> None:
         action = form.get("action", "")
         if action not in {"tailor", "letter", "note", "note_applied", "note_update"}:
-            self._error_page(400, f"Unknown action {action!r}.", token)
+            self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
             return
         posting = form.get("posting", "")
         if not posting.strip():
-            self._error_page(400, "Paste a posting first.", token)
+            self._json(400, {"ok": False, "error": "Paste a posting first."})
             return
         # Same as CLI p: not tied to the current saved row. Keep id only so
         # "back to the review" returns to the post you were looking at.
@@ -3197,13 +3822,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.channel = form.get("channel", "")
         run.deadline = form.get("filter_deadline", "")
         self._queue_agent_run(run, None, posting, action)
-        self._redirect(f"/run/{run.id}?t={quote(token)}")
+        self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _start_fetch(self, token: str) -> None:
         with self.server.runs_lock:
             existing = self.server.runs.get(self.server.fetch_run_id or "")
             if existing is not None and existing.status == "running":
-                self._redirect(f"/run/{existing.id}?t={quote(token)}")
+                self._json(200, {"ok": True, "status": "running", "run_id": existing.id, "redirect": f"/run/{quote(existing.id)}?t={quote(token)}"})
                 return
             run = _Run("fetch new jobs", None)
             self.server.runs[run.id] = run
@@ -3214,7 +3839,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             daemon=True,
             name="jobsaver-fetch",
         ).start()
-        self._redirect(f"/run/{run.id}?t={quote(token)}")
+        self._json(200, {"ok": True, "status": "running", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _launch(
         self,
@@ -3229,14 +3854,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
         deadline: str = "",
         status: str = "",
         applied_date: str = "",
+        similar_ids: list[int] | None = None,
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
         run.view = view if view in {"archive", "focus", "similar"} else "active"
         run.query = query
         run.channel = channel
         run.deadline = deadline
-        self._queue_agent_run(run, row, posting, action, status, applied_date)
-        self._redirect(f"/run/{run.id}?t={quote(token)}")
+        self._queue_agent_run(run, row, posting, action, status, applied_date, similar_ids)
+        self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _show_run(self, path: str, token: str) -> None:
         run_id = path[len("/run/") :]
@@ -3246,6 +3872,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._error_page(404, "That run is not in this session.", token)
             return
         snapshot = run.snapshot()
+        accept = (self.headers.get("Accept") or "")
+        if "application/json" in accept:
+            self._json(200, snapshot)
+            return
         self._send(
             200,
             render_run(
@@ -3261,13 +3891,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         with self.server.runs_lock:
             run = self.server.runs.get(run_id)
         if run is None or run.status in {"running", "queued"}:
-            self._error_page(404, "That finished run is not available.", token)
+            self._json(404, {"ok": False, "error": "That finished run is not available."})
             return
 
         relative = form.get("path", "")
         action = form.get("action", "")
         if not relative or relative not in run.changed or action not in {"file", "folder"}:
-            self._error_page(400, "Choose a file produced by this run.", token)
+            self._json(400, {"ok": False, "error": "Choose a file produced by this run."})
             return
 
         target = self._resolve_artifact_path(relative, token)
@@ -3275,27 +3905,27 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         if not self._launch_artifact(target, action, token):
             return
-        self._redirect(f"/run/{quote(run_id)}?t={quote(token)}")
+        self._json(200, {"ok": True, "msg": "Opened file.", "redirect": f"/run/{quote(run_id)}?t={quote(token)}"})
 
     def _open_saved_artifact(self, path: str, form: Mapping[str, str], token: str) -> None:
         """Open a saved artifact listed in this job's Last run produced section."""
         row_id = path[len("/job/") : -len("/open-artifact")]
         row = self._row(row_id)
         if row is None:
-            self._error_page(404, "That saved job is no longer available.", token)
+            self._json(404, {"ok": False, "error": "That saved job is no longer available."})
             return
         entry = pipeline.entry_for(pipeline.state_key(row))
         relative = form.get("path", "")
         action = form.get("action", "")
         if not relative or relative not in (entry.get("artifacts") or []) or action not in {"file", "folder"}:
-            self._error_page(400, "Choose a file listed under Last run produced.", token)
+            self._json(400, {"ok": False, "error": "Choose a file listed under Last run produced."})
             return
         target = self._resolve_artifact_path(relative, token)
         if target is None:
             return
         if not self._launch_artifact(target, action, token):
             return
-        self._redirect(f"/job/{quote(row_id)}?t={quote(token)}")
+        self._json(200, {"ok": True, "msg": "Opened file.", "redirect": f"/job/{quote(row_id)}?t={quote(token)}"})
 
     def _resolve_artifact_path(self, relative: str, token: str) -> Path | None:
         candidate = Path(relative).expanduser()
