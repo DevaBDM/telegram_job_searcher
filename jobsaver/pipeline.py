@@ -825,6 +825,7 @@ def _run(
     cwd: Path,
     *,
     title: str,
+    process_hook: Any = None,
 ) -> tuple[int, float, list[str], list[str]]:
     """Run one agent, streaming its output.
 
@@ -857,6 +858,14 @@ def _run(
     except OSError as exc:
         safe_print(f"[!!] could not start {agent}: {exc}")
         return 2, 0.0, [], []
+
+    # Give the caller a handle on the live process so it can be cancelled
+    # (for example from the review UI while a tailor run is in progress).
+    if process_hook is not None:
+        try:
+            process_hook(process)
+        except Exception:  # noqa: BLE001 - a hook failure must not kill the agent
+            pass
 
     assert process.stdout is not None
     for line in process.stdout:
@@ -945,6 +954,7 @@ def tailor(
     *,
     letter_only: bool = False,
     extra: Sequence[str] = (),
+    process_hook: Any = None,
 ) -> RunOutcome:
     """Run ``agent_tailer/run.py`` on one posting file (documents are its call)."""
     preparation = _ensure_agent_context("agent_tailer", TAILER_DIR)
@@ -959,6 +969,7 @@ def tailor(
         command,
         TAILER_DIR,
         title="agent_tailer — CV + cover letter" if not letter_only else "agent_tailer — cover letter only",
+        process_hook=process_hook,
     )
     return RunOutcome("agent_tailer", list(command), code, seconds, changed, output=output)
 
@@ -974,6 +985,7 @@ def note(
     status: str = "",
     applied_date: str = "",
     extra: Sequence[str] = (),
+    process_hook: Any = None,
 ) -> RunOutcome:
     """Run ``agent_jobnote/run.py``.
 
@@ -1013,6 +1025,7 @@ def note(
             + (" (update)" if update else "")
             + (" (update if exists)" if update_if_exists else "")
         ),
+        process_hook=process_hook,
     )
     return RunOutcome("agent_jobnote", list(command), code, seconds, changed, output=output)
 

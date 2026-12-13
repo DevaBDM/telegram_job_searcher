@@ -606,6 +606,15 @@ SCRIPT = r"""
                     heading.textContent = "Running " + (snapshot.kind || "agent") + "… (" + Math.round(snapshot.seconds) + "s)";
                   }
                   window.setTimeout(pollRun, 2000);
+                } else if (status === "cancelled") {
+                  // Run was cancelled by the user.  Show the cancelled state
+                  // and stop polling without reloading.
+                  logBlock.textContent = (snapshot.lines || []).join("\n");
+                  var h = document.querySelector("h2");
+                  if (h) {
+                    h.textContent = "Cancelled — " + (snapshot.kind || "agent");
+                    h.style.color = "#ffb4b4";
+                  }
                 } else {
                   // Run finished: swap in the final page (with artifacts) without a reload.
                   logBlock.textContent = (snapshot.lines || []).join("\n");
@@ -2355,8 +2364,11 @@ def render_run(
     if status == "queued":
         cancel = f'''<form method="post" action="/run/{_e(run["id"])}/cancel" style="margin-top:10px">
   {_token_input(token)}<button class="danger" type="submit">Cancel this queued task</button></form>'''
+    elif status == "running":
+        cancel = f'''<form method="post" action="/run/{_e(run["id"])}/cancel" style="margin-top:10px" onsubmit="return confirm('Stop this tailoring run? Files already created will be kept, but the agent will stop right away.')">
+  {_token_input(token)}<button class="danger" type="submit">Cancel / Stop this run</button></form>'''
     elif status == "cancelled":
-        result = '<div class="card">This queued task was cancelled. No agent files were changed.</div>'
+        result = '<div class="card">This task was cancelled. No new agent files were changed after the cancel.</div>'
 
     # --- posting text shown at the top for analysis ---
     posting_text = run.get("posting") or ""
@@ -2513,6 +2525,12 @@ class _Run:
         # Similar-post ids in the same group as this job; used to archive the
         # whole group when the job is marked applied.
         self.similar_ids: list[int] = []
+        # The live subprocess.Popen while this run is executing; set by the
+        # agent thread so the cancel endpoint can terminate it.
+        self.process: Any = None
+        # Set to True by the cancel endpoint; the agent thread checks it and
+        # stops setting done/failed so "cancelled" survives.
+        self.cancelled: bool = False
 
     def add(self, text: str) -> None:
         with self.lock:
@@ -2798,6 +2816,13 @@ def _run_agent_locked(
         pipeline.safe_print(f"  posting: {pipeline.first_line(pipeline.read_posting(path))}")
         pipeline.safe_print(f"  file:    {pipeline.rel(path)}")
 
+        # Capture the live subprocess so the cancel endpoint can terminate it.
+        run.process = None
+
+        def _capture_process(proc: Any) -> None:
+            with run.lock:
+                run.process = proc
+
         is_note_action = action not in {"tailor", "letter"}
         letter_only = action == "letter"
         archive_summary = ""
@@ -2810,7 +2835,9 @@ def _run_agent_locked(
                     posting=pipeline.rel(path),
                     tailored_at=pipeline.now_iso(),
                 )
-            outcome = pipeline.tailor(path, letter_only=letter_only)
+            outcome = pipeline.tailor(
+                path, letter_only=letter_only, process_hook=_capture_process
+            )
             if outcome.ok:
                 try:
                     filed, role, organization, identity_source = pipeline.archive_tailored_outputs(
@@ -2846,6 +2873,7 @@ def _run_agent_locked(
                 update_if_exists=action in {"note", "note_applied"},
                 status=status,
                 applied_date=applied_date,
+                process_hook=_capture_process,
             )
             note_success = _note_outcome_succeeded(outcome)
             if note_success and key:
@@ -2905,7 +2933,12 @@ def _run_agent_locked(
             else:
                 run.summary += " · moved to Archive; removed from the active list"
         run.changed = outcome.changed
-        if operation_ok:
+        # If the user cancelled, keep "cancelled" instead of done/failed.
+        if run.cancelled:
+            run.status = "cancelled"
+            run.ok = False
+            run.summary = (run.summary or "") + " · cancelled by user"
+        elif operation_ok:
             run.status = "done"
         else:
             run.status = "failed"
@@ -3191,17 +3224,36 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def _cancel_queued_run(self, path: str, token: str) -> None:
         run_id = path[len("/run/") : -len("/cancel")]
+        proc: Any = None
         with self.server.runs_lock:
             run = self.server.runs.get(run_id)
             if run is None:
-                self._json(404, {"ok": False, "error": "That queued task is no longer available."})
+                self._json(404, {"ok": False, "error": "That task is no longer available."})
                 return
-            if run_id not in self.server.write_queue:
-                self._json(409, {"ok": False, "error": "A task that has started cannot be cancelled from this page."})
+            if run.status in {"done", "failed", "cancelled"}:
+                self._json(409, {"ok": False, "error": f"Task already {run.status}."})
                 return
-            self.server.write_queue.remove(run_id)
+            run.cancelled = True
             run.status = "cancelled"
+            # Remove from queue if it hasn't started yet.
+            if run_id in self.server.write_queue:
+                self.server.write_queue.remove(run_id)
+            # Keep a handle on the live process so we can terminate it.
+            proc = run.process
             next_task = _promote_write_queue_locked(self.server)
+        # Terminate the live process outside the lock.
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                proc.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                try:
+                    proc.kill()
+                except Exception:  # noqa: BLE001
+                    pass
         if next_task is not None:
             _start_queued_agent(self.server, *next_task)
         self._json(200, {"ok": True, "status": "cancelled", "run_id": run_id})
