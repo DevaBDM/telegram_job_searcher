@@ -1888,6 +1888,15 @@ def render_review(
     <input type="hidden" name="similar_ids" value="{_e(','.join(str(item) for item in similar_ids))}">
     <label class="posting-label" for="posting-input">Full job posting</label>
     <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
+    <label class="posting-label" for="letter-structure">Cover letter structure (hint to the model)</label>
+    <select id="letter-structure" name="letter_structure">
+      <option value="">(let the model choose)</option>
+      <option value="body_only">Body only — just the core paragraph(s)</option>
+      <option value="body_closing">Body + closing (thank you)</option>
+      <option value="email_opening_body_closing">Opening + body + closing (standard email)</option>
+      <option value="email_opening_academic_body_closing">Academic opening + body + closing</option>
+      <option value="academic_opening_body_closing">Academic opening + body + closing (formal)</option>
+    </select>
     {note_status_controls}
     <div class="posting-action-groups">
       <section class="posting-action-group">
@@ -2823,6 +2832,7 @@ def _run_agent_locked(
             with run.lock:
                 run.process = proc
 
+        letter_structure = str((run.task or {}).get("letter_structure") or "")
         is_note_action = action not in {"tailor", "letter"}
         letter_only = action == "letter"
         archive_summary = ""
@@ -2836,7 +2846,10 @@ def _run_agent_locked(
                     tailored_at=pipeline.now_iso(),
                 )
             outcome = pipeline.tailor(
-                path, letter_only=letter_only, process_hook=_capture_process
+                path,
+                letter_only=letter_only,
+                letter_structure=letter_structure,
+                process_hook=_capture_process,
             )
             if outcome.ok:
                 try:
@@ -3200,7 +3213,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _queue_agent_run(
         self, run: _Run, row: Mapping[str, Any] | None, posting: str,
         action: str, status: str = "", applied_date: str = "",
-        similar_ids: list[int] | None = None,
+        letter_structure: str = "", similar_ids: list[int] | None = None,
     ) -> None:
         run.task = {
             "row": dict(row) if row is not None else None,
@@ -3208,6 +3221,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "action": action,
             "status": status,
             "applied_date": applied_date,
+            "letter_structure": letter_structure,
             "similar_ids": list(similar_ids or []),
         }
         run.action = action
@@ -4094,6 +4108,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
 
         posting = form.get("posting", "")
+        letter_structure = form.get("letter_structure", "").strip()
         self.server.last_postings[int(row["id"])] = posting
         status = form.get("status", "researching")
         applied_date = form.get("applied_date", "").strip()
@@ -4129,6 +4144,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             deadline=form.get("filter_deadline", ""),
             status=status,
             applied_date=applied_date,
+            letter_structure=letter_structure,
             similar_ids=_parse_similar_ids(form.get("similar_ids", "")),
         )
 
@@ -4138,6 +4154,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
             return
         posting = form.get("posting", "")
+        letter_structure = form.get("letter_structure", "").strip()
         if not posting.strip():
             self._json(400, {"ok": False, "error": "Paste a posting first."})
             return
@@ -4148,7 +4165,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.query = form.get("q", "")
         run.channel = form.get("channel", "")
         run.deadline = form.get("filter_deadline", "")
-        self._queue_agent_run(run, None, posting, action)
+        self._queue_agent_run(run, None, posting, action, letter_structure=letter_structure)
         self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _start_fetch(self, token: str) -> None:
@@ -4181,6 +4198,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         deadline: str = "",
         status: str = "",
         applied_date: str = "",
+        letter_structure: str = "",
         similar_ids: list[int] | None = None,
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
@@ -4188,7 +4206,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.query = query
         run.channel = channel
         run.deadline = deadline
-        self._queue_agent_run(run, row, posting, action, status, applied_date, similar_ids)
+        self._queue_agent_run(run, row, posting, action, status, applied_date, letter_structure, similar_ids)
         self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _show_run(self, path: str, token: str) -> None:

@@ -953,6 +953,7 @@ def tailor(
     posting: Path,
     *,
     letter_only: bool = False,
+    letter_structure: str = "",
     extra: Sequence[str] = (),
     process_hook: Any = None,
 ) -> RunOutcome:
@@ -963,6 +964,8 @@ def tailor(
     command = [python_executable(), "run.py", "--posting", str(posting)]
     if letter_only:
         command.append("--letter-only")
+    if letter_structure:
+        command.extend(["--letter-structure", letter_structure])
     command.extend(extra)
     code, seconds, changed, output = _run(
         "agent_tailer",
