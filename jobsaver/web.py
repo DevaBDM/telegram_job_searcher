@@ -2198,8 +2198,12 @@ def render_tailor_models(
             f' <span class="chip">{_e(str(item.get("model")))}</span>'
             if item.get("model") else ""
         )
+        key_base_url = (
+            f' <span class="muted small">@{_e(str(item.get("base_url")))}</span>'
+            if item.get("base_url") else ""
+        )
         key_items.append(
-            f'<li><code>{_e(str(item.get("key") or ""))}</code>{label}{model}</li>'
+            f'<li><code>{_e(str(item.get("key") or ""))}</code>{label}{model}{key_base_url}</li>'
         )
     key_rows = "".join(key_items) or '<li class="muted">No online keys saved yet.</li>'
     status_chip = (

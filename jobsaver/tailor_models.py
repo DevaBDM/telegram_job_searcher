@@ -99,10 +99,13 @@ def _parse_keys(raw: Any) -> list[dict[str, str]]:
         entry = {"key": key}
         label = str(item.get("label") or item.get("name") or "").strip()
         model = str(item.get("model") or "").strip()
+        base_url = str(item.get("base_url") or "").strip()
         if label:
             entry["label"] = label
         if model:
             entry["model"] = model
+        if base_url:
+            entry["base_url"] = base_url
         out.append(entry)
     return out
 
