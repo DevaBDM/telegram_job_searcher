@@ -114,6 +114,7 @@ def agent_env() -> dict[str, str]:
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
+    env["PYTHONUNBUFFERED"] = "1"
     return env
 
 
