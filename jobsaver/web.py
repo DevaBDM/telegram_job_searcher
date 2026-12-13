@@ -58,7 +58,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 
-from . import pipeline
+from . import pipeline, tailor_models
 from .config import AppConfig
 from .configfile import ConfigFileError, write_list, write_scalar
 from .links import telegram_deep_link
@@ -139,7 +139,7 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
 .artifact-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .artifact-item code { overflow-wrap: anywhere; }
 .artifact-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-input[type=search], select, textarea {
+input[type=search], input[type=text], input[type=number], input:not([type]), select, textarea {
   background: #1b1e23; color: #e6e8ea; border: 1px solid #333941;
   border-radius: 6px; padding: 7px 10px; font: inherit; }
 select { min-height: 42px; }
@@ -378,6 +378,8 @@ SCRIPT = r"""
     if (!form) return;
     var method = (form.getAttribute("method") || "get").toLowerCase();
     if (method !== "post") return;
+    // A form that deliberately opens a new tab must keep the browser default.
+    if ((form.getAttribute("target") || "") === "_blank") return;
     var actionUrl = form.getAttribute("action") || location.href;
     var path = "";
     try { path = new URL(actionUrl, location.href).pathname; } catch (err) {}
@@ -446,9 +448,49 @@ SCRIPT = r"""
     }
   };
 
+  // Pages this single-page UI can swap in place.  Every generator (review,
+  // in-person, analysis, run and tailor-models) is listed here so a link never
+  // falls back to a full page reload just because it is not the root page.
+  var appPage = function (pathname) {
+    if (pathname === "/") return true;
+    return ["/job/", "/in-person", "/analysis", "/run/", "/tailor-models"].some(function (prefix) {
+      return pathname === prefix || pathname.indexOf(prefix) === 0;
+    });
+  };
+
   document.addEventListener("submit", function (e) {
     var form = e.target;
-    if (!form || (form.getAttribute("method") || "get").toLowerCase() !== "post") return;
+    if (!form) return;
+    var method = (form.getAttribute("method") || "get").toLowerCase();
+    if (method === "get") {
+      // Filter/search forms are GET navigations.  Treat them like a link so a
+      // search does not reload the whole document.
+      if (e.defaultPrevented || (form.getAttribute("target") || "") === "_blank") {
+        rememberScroll();
+        return;
+      }
+      var action = form.getAttribute("action") || location.href;
+      var query = "";
+      try { query = new URLSearchParams(new FormData(form)).toString(); } catch (err) { return; }
+      var raw = action + (query ? (action.indexOf("?") >= 0 ? "&" : "?") + query : "");
+      try {
+        var targetUrl = new URL(raw, location.href);
+        if (targetUrl.origin !== location.origin ||
+            !targetUrl.searchParams.has("t") || !appPage(targetUrl.pathname)) return;
+        e.preventDefault();
+        var targetY = window.scrollY;
+        clearReviewPageCache();
+        fetchReviewPage(targetUrl.href)
+          .then(function (markup) {
+            if (!replaceReviewPage(markup, targetUrl.href, targetY, true, targetY)) {
+              location.href = targetUrl.href;
+            }
+          })
+          .catch(function () { location.href = targetUrl.href; });
+      } catch (err) {}
+      return;
+    }
+    if (method !== "post") return;
     if (e.defaultPrevented) {
       rememberScroll();
       return;
@@ -458,11 +500,12 @@ SCRIPT = r"""
   });
   document.addEventListener("click", function (e) {
     var link = e.target && e.target.closest ? e.target.closest("a[href]") : null;
-    if (!link || link.target === "_blank" || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    if (!link || link.target === "_blank" || link.hasAttribute("download") ||
+        e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     try {
       var target = new URL(link.href, location.href);
       if (target.origin !== location.origin) return;
-      if (target.pathname !== "/" || !target.searchParams.has("t")) {
+      if (!target.searchParams.has("t") || !appPage(target.pathname)) {
         rememberScroll();
         return;
       }
@@ -516,8 +559,21 @@ SCRIPT = r"""
       pollPostText();
     }
 
-    // Run-page polling: replace the old <meta http-equiv="refresh"> with JS polling
-    // so running/queued agent runs update without a full page reload.
+    // Run-page polling: JavaScript replaces the old meta-refresh so a
+    // running/queued agent run updates without a full page reload.
+    var updateTailorStatus = function (snapshot) {
+      if (!snapshot || !snapshot.tailor_summary) return;
+      var cardText = document.getElementById("tailor-status-text");
+      if (cardText) {
+        cardText.textContent = snapshot.tailor_summary;
+        cardText.className = "chip " + (snapshot.tailor_class || "");
+      }
+      var header = document.getElementById("tailor-status");
+      if (header) {
+        header.textContent = snapshot.tailor_summary;
+        header.className = "chip " + (snapshot.tailor_class || "");
+      }
+    };
     var runPage = location.pathname.startsWith("/run/");
     var logBlock = document.querySelector("pre.log");
     var headingEl = document.querySelector("h2");
@@ -537,6 +593,7 @@ SCRIPT = r"""
             var ct = response.headers.get("content-type") || "";
             if (ct.indexOf("application/json") >= 0) {
               return response.json().then(function (snapshot) {
+                updateTailorStatus(snapshot);
                 var status = snapshot.status;
                 if (status === "running" || status === "queued") {
                   // Append new log lines only (avoid redrawing everything).
@@ -762,6 +819,10 @@ def _badges(entry: Mapping[str, Any]) -> str:
 
 def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0) -> bytes:
     in_person_label = "In person" + (f" ({in_person_count})" if in_person_count else "")
+    tailor_status = tailor_models.status_payload()
+    tailor_label = tailor_models.status_summary(tailor_status)
+    tailor_class = tailor_models.status_class(tailor_status)
+    tailor_href = "/tailor-models?" + urlencode({"t": token})
     document = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -771,6 +832,9 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
   <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
   <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
   <a class="btn" href="{_e(_in_person_query(token))}">{_e(in_person_label)}</a>
+  <a class="btn" href="{_e(tailor_href)}">Tailor models</a>
+  <a class="chip {_e(tailor_class)}" id="tailor-status" href="{_e(tailor_href)}"
+     title="Online model, API keys and the last routing decision">{_e(tailor_label)}</a>
   <span class="counts">{counts}</span>
   <span class="keys">null-first · same keys as <code>--review</code></span>
   <form method="post" action="/clean-specific" style="margin-left:auto" onsubmit="return confirm('Delete every file under CV/specific, CoverLetters/specific and pdf/specific? This cannot be undone.')">
@@ -2096,6 +2160,121 @@ def render_analysis(
     return _layout("JobSaver rule analysis", body, token=token, counts="Scan decisions")
 
 
+def render_tailor_models(
+    *,
+    token: str,
+    config: Mapping[str, Any],
+    status: Mapping[str, Any],
+    message: str = "",
+) -> bytes:
+    """Page for online model keys/models plus the last routing decision."""
+    masked = tailor_models.public(dict(config))
+    models_text = "\n".join(str(item) for item in (config.get("models") or []))
+    key_count = len(config.get("keys") or [])
+    key_items: list[str] = []
+    for item in masked.get("keys") or []:
+        label = (
+            f' <span class="muted">{_e(str(item.get("label")))}</span>'
+            if item.get("label") else ""
+        )
+        model = (
+            f' <span class="chip">{_e(str(item.get("model")))}</span>'
+            if item.get("model") else ""
+        )
+        key_items.append(
+            f'<li><code>{_e(str(item.get("key") or ""))}</code>{label}{model}</li>'
+        )
+    key_rows = "".join(key_items) or '<li class="muted">No online keys saved yet.</li>'
+    status_chip = (
+        f'<span class="chip {_e(tailor_models.status_class(dict(status)))}">'
+        f'{_e(tailor_models.status_summary(dict(status)))}</span>'
+    )
+    status_detail = ""
+    if status:
+        status_detail = f'<pre class="show">{_e(json.dumps(dict(status), ensure_ascii=False, indent=2))}</pre>'
+    mode_options = "".join(
+        f'<option value="{_e(mode)}"{" selected" if config.get("mode") == mode else ""}>{_e(mode)}</option>'
+        for mode in tailor_models.VALID_MODES
+    )
+    body = f"""
+<div class="card">
+  <h2 style="margin-top:0">Tailor model</h2>
+  <p class="muted">Online (OpenRouter) is tried first when enabled. If a key is
+  out of quota the next key is used; when every key is exhausted the local
+  llama-server takes over. If neither is reachable the run fails with one
+  message that names both problems.</p>
+  <p>{status_chip} <a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+  {f'<div class="card"><strong>{_e(message)}</strong></div>' if message else ''}
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Configuration</h3>
+  <p class="sub">File: <code>{_e(str(tailor_models.config_path()))}</code></p>
+  <form method="post" action="/tailor-models/action">
+    {_token_input(token)}
+    <div class="note-status-controls">
+      <label class="note-field"><span>Mode</span>
+        <select name="mode">{mode_options}</select>
+      </label>
+      <label class="note-field"><span>Base URL (OpenAI-compatible)</span>
+        <input name="base_url" value="{_e(config.get('base_url') or '')}" placeholder="https://openrouter.ai/api/v1">
+      </label>
+      <label class="note-field" style="grid-column:1/-1"><span>Models, one per line (tried top to bottom; all keys rotate within each model)</span>
+        <textarea name="models" style="min-height:90px" placeholder="anthropic/claude-3.5-sonnet">{_e(models_text)}</textarea>
+      </label>
+      <label class="note-field" style="grid-column:1/-1"><span>Replace API keys, one per line ({key_count} saved)</span>
+        <textarea name="keys" style="min-height:90px" placeholder="Leave blank to keep the saved keys">{''}</textarea>
+      </label>
+      <label class="note-field"><span>Timeout (seconds)</span>
+        <input name="timeout" type="number" min="1" step="1" value="{_e(config.get('timeout') or 600)}">
+      </label>
+      <label class="note-field"><span>Max tokens</span>
+        <input name="max_tokens" type="number" min="1" step="1" value="{_e(config.get('max_tokens') or 4096)}">
+      </label>
+      <label class="note-field" style="grid-column:1/-1">
+        <span><input type="checkbox" name="enabled" value="1" {'checked' if config.get('enabled') else ''}> Use online models</span>
+      </label>
+      <label class="note-field" style="grid-column:1/-1">
+        <span><input type="checkbox" name="clear_keys" value="1"> Delete the saved keys</span>
+      </label>
+    </div>
+    <div class="row">
+      <button class="primary" type="submit" name="action" value="save">Save settings</button>
+      <button type="submit" name="action" value="test">Test each key</button>
+    </div>
+  </form>
+  <form method="post" action="/tailor-models/action" style="margin-top:10px">
+    {_token_input(token)}
+    <input type="hidden" name="action" value="clear_status">
+    <button type="submit">Clear last status</button>
+  </form>
+  <h4>Saved keys</h4>
+  <ul class="queue">{key_rows}</ul>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">Last routing decision</h3>
+  {status_detail or '<p class="muted">No run has recorded a model choice yet.</p>'}
+  <p class="sub">The same values can be set without the browser:
+  <code>python run.py --online-mode auto --online-key KEY --online-model MODEL</code>,
+  or with the <code>TAILOR_ONLINE_KEYS</code> / <code>TAILOR_ONLINE_MODELS</code>
+  environment variables.</p>
+</div>
+
+<div class="card">
+  <h3 style="margin-top:0">How fallback works</h3>
+  <ol class="muted">
+    <li>Models are tried top to bottom; within one model, every key is used before moving on.</li>
+    <li>HTTP 401/402 or quota/credit wording retires that key and moves to the next key.</li>
+    <li>A region lock, unknown model, or upstream rate limit retires that model after one request.</li>
+    <li>When all online targets fail, the local llama-server is probed and used.</li>
+    <li>If the local server is down too, the run stops with both errors in the log.</li>
+  </ol>
+</div>
+"""
+    return _layout("Tailor models · JobSaver", body, token=token)
+
+
 def render_run(
     run: Mapping[str, Any], *, token: str, row_id: Any,
     view: str = "active", query: str = "", channel: str = "", deadline: str = "",
@@ -2121,7 +2300,9 @@ def render_run(
     changed = existing_changed
 
     if status in {"running", "queued"}:
-        refresh = '<meta http-equiv="refresh" content="2">'
+        # The run page polls /run/<id> with JavaScript.  A <meta refresh> here
+        # would reload the whole document every two seconds and defeat that.
+        refresh = ""
         if status == "running":
             heading = f"Running {_e(run['kind'])}… ({elapsed:.0f}s)" if elapsed else f"Running {_e(run['kind'])}…"
         elif status == "queued":
@@ -2192,10 +2373,24 @@ def render_run(
 </div>
 '''
 
+    tailor_card = ""
+    if str(run.get("kind") or "") in {"tailor", "letter"}:
+        tailor_payload = run.get("tailor_status") or tailor_models.status_payload()
+        tailor_summary = tailor_models.status_summary(tailor_payload)
+        tailor_class = tailor_models.status_class(tailor_payload)
+        tailor_card = (
+            f'<div class="card" id="tailor-status-card">'
+            f'<span class="chip {_e(tailor_class)}" id="tailor-status-text">{_e(tailor_summary)}</span> '
+            f'<span class="sub">{_e(str((tailor_payload or {}).get("reason") or ""))}</span> '
+            f'<a class="btn" href="/tailor-models?{urlencode({"t": token})}">Change model or keys</a>'
+            f'</div>'
+        )
+
     body = f"""
 {refresh}
 <p class="muted"><a href="{back}">← back to the review</a></p>
 <h2 style="font-size:16px;margin:8px 0 12px">{heading}</h2>
+{tailor_card}
 {posting_block}
 {queue_notice}
 {cancel}
@@ -2913,6 +3108,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._review(params, token)
             elif method == "GET" and path == "/in-person":
                 self._in_person(params, token)
+            elif method == "GET" and path == "/tailor-models":
+                self._tailor_models(params, token)
+            elif method == "POST" and path == "/tailor-models/action":
+                self._tailor_models_action(form, token)
             elif method == "GET" and path == "/analysis":
                 self._analysis(params, token)
             elif method == "POST" and path == "/analysis/rules/action":
@@ -3319,6 +3518,82 @@ class ReviewHandler(BaseHTTPRequestHandler):
             in_person_count=in_person_count,
         )
         self._send(200, body)
+
+    def _tailor_models(
+        self, params: Mapping[str, str], token: str, message: str = ""
+    ) -> None:
+        body = render_tailor_models(
+            token=token,
+            config=tailor_models.load(),
+            status=tailor_models.status_payload(),
+            message=message or params.get("msg", ""),
+        )
+        self._send(200, body)
+
+    def _tailor_models_action(self, form: Mapping[str, str], token: str) -> None:
+        action = form.get("action", "save")
+        page = "/tailor-models?" + urlencode({"t": token})
+        if action == "clear_status":
+            tailor_models.clear_status()
+            message = "Cleared the last routing status."
+            self._json(200, {
+                "ok": True,
+                "msg": message,
+                "redirect": page + "&" + urlencode({"msg": message}),
+            })
+            return
+        if action not in {"save", "test"}:
+            self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
+            return
+
+        current = tailor_models.load()
+        keys_text = form.get("keys", "").strip()
+        if form.get("clear_keys"):
+            keys: list[Any] = []
+        elif keys_text:
+            keys = tailor_models.split_lines(keys_text)
+        else:
+            keys = list(current.get("keys") or [])
+        config = {
+            "enabled": bool(form.get("enabled")),
+            "mode": form.get("mode", "auto"),
+            "base_url": form.get("base_url", ""),
+            "models": tailor_models.split_lines(form.get("models", "")),
+            "keys": keys,
+            "timeout": form.get("timeout", ""),
+            "max_tokens": form.get("max_tokens", ""),
+            "referer": current.get("referer", ""),
+            "title": current.get("title", ""),
+        }
+
+        if action == "test":
+            results = tailor_models.probe(config)
+            ok_count = sum(1 for item in results if item.get("ok"))
+            details = "; ".join(
+                f"{item.get('label') or item.get('index')}: "
+                + ("ok" if item.get("ok") else str(item.get("error") or item.get("status") or "failed")[:120])
+                for item in results
+            )
+            message = f"{ok_count}/{len(results)} online key(s) answered. {details}"
+            self._json(200, {"ok": True, "msg": message, "results": results})
+            return
+
+        try:
+            path = tailor_models.save(config)
+        except OSError as exc:
+            self._json(500, {"ok": False, "error": f"Could not save {tailor_models.config_path()}: {exc}"})
+            return
+        tailor_models.clear_status()
+        saved = tailor_models.load()
+        message = (
+            f"Saved {len(saved.get('keys') or [])} key(s) and "
+            f"{len(saved.get('models') or [])} model(s) to {path.name}."
+        )
+        self._json(200, {
+            "ok": True,
+            "msg": message,
+            "redirect": page + "&" + urlencode({"msg": message}),
+        })
 
     def _analysis(self, params: Mapping[str, str], token: str, message: str = "") -> None:
         decision = params.get("decision", "")
@@ -3872,6 +4147,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._error_page(404, "That run is not in this session.", token)
             return
         snapshot = run.snapshot()
+        if str(run.kind or "") in {"tailor", "letter"}:
+            payload = tailor_models.status_payload()
+            snapshot["tailor_status"] = payload
+            snapshot["tailor_summary"] = tailor_models.status_summary(payload)
+            snapshot["tailor_class"] = tailor_models.status_class(payload)
         accept = (self.headers.get("Accept") or "")
         if "application/json" in accept:
             self._json(200, snapshot)

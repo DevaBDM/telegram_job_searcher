@@ -1201,7 +1201,26 @@ def describe_health(config: AppConfig | None = None) -> None:
     endpoint = os.environ.get("LLAMA_SERVER_URL") or DEFAULT_ENDPOINT
     ok, detail = server_reachable(endpoint)
     safe_print(("llama-server  " if ok else "llama-server  [!!] ") + detail)
-    if not ok:
+
+    # The tailor can run on an online model, so a stopped local server is not
+    # necessarily a problem.  Its last routing decision lives in its context.
+    online_active = False
+    status_file = TAILER_DIR / "context" / "online_status.json"
+    if status_file.is_file():
+        try:
+            payload = json.loads(status_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+        if isinstance(payload, dict) and payload:
+            online_active = payload.get("active") == "online"
+            reason = str(payload.get("reason") or "").strip()
+            safe_print(
+                "tailor model  "
+                + f"{payload.get('active') or '?'} · {payload.get('model') or '?'}"
+                + (f"  ({reason})" if reason else "")
+            )
+
+    if not ok and not online_active:
         port = urlparse(endpoint).port or 1234
         safe_print(
             "  start it with: llama-server -m models/<model>.gguf "

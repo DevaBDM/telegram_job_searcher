@@ -618,6 +618,42 @@ You can also prepare them individually from PowerShell:
 & "..\agent_jobnote\prepare.ps1"
 ```
 
+### Online models for the tailor (OpenRouter)
+
+The tailor can use an OpenAI-compatible online provider before the local
+`llama-server`. Set it up once from the review UI: **Tailor models** in the
+header (or `/tailor-models?t=...`) stores the base URL, model ids, and any
+number of API keys in `15 - Career & Portfolio/agent_tailer/online.json`
+(git-ignored). **Test each key** sends one tiny request per key and reports
+auth/quota status. Keys are only ever displayed masked.
+
+The pipeline runs the tailor's normal `run.py`, so it inherits the choice:
+
+1. The saved models are tried in order, top to bottom. For each model every
+   saved key is tried in order before moving to the next model.
+2. A key that reports 401/402 or quota/credit wording is skipped for the rest
+   of the run; the next key is used.
+3. A region-locked, unknown, or upstream rate-limited model is skipped after
+   one request; the next model is tried.
+4. When every online target fails, the local `llama-server` is used. The review
+   header and the run page show **online quota exhausted — using local**.
+5. If the local server is also down, the run stops with one log message that
+   names both failures.
+
+The last routing decision comes from
+`agent_tailer/context/online_status.json`; the header chip and run page read
+it directly. Without the browser:
+
+```powershell
+cd "..\..\15 - Career & Portfolio\agent_tailer"
+python run.py --online-status
+python run.py --online-test
+python run.py --online-mode local --posting job.txt   # force one run local
+```
+
+Keep keys out of git: `online.json` is ignored, `online.example.json` is the
+template to commit.
+
 ---
 
 ## From review to a tailored CV and a job note
