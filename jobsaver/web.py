@@ -1890,10 +1890,9 @@ def render_review(
     <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
     <label class="posting-label" for="letter-structure">Cover letter structure (hint to the model)</label>
     <select id="letter-structure" name="letter_structure">
-      <option value="">(let the model choose)</option>
       <option value="body_only">Body only — just the core paragraph(s)</option>
       <option value="body_closing">Body + closing (thank you)</option>
-      <option value="email_opening_body_closing">Opening + body + closing (standard email)</option>
+      <option value="email_opening_body_closing" selected>Opening + body + closing (standard email)</option>
       <option value="email_opening_academic_body_closing">Academic opening + body + closing</option>
       <option value="academic_opening_body_closing">Academic opening + body + closing (formal)</option>
     </select>
