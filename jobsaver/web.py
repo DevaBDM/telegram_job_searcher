@@ -3404,6 +3404,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             status=run.run_status,
             applied_date=run.applied_date,
             similar_ids=run.similar_ids,
+            gen_email_letter=bool(run.gen_email_letter),
+            gen_pdf_letter=bool(run.gen_pdf_letter),
+            gen_cv=bool(run.gen_cv),
         )
         self._json(200, {"ok": True, "status": "queued", "run_id": run_id, "action": run.action})
 
