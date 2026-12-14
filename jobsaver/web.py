@@ -1245,6 +1245,10 @@ def _in_person_query(token: str) -> str:
     return "/in-person?" + urlencode({"t": token})
 
 
+def _job_query(token: str, row_id: int, view: str = "active") -> str:
+    return f"/job/{int(row_id)}?" + urlencode({"t": token, "view": view})
+
+
 def _view_tabs(
     token: str,
     *,
@@ -2405,6 +2409,18 @@ def render_run(
 </form>'''
 
         action_buttons = retry_btn + clean_all_btn + move_desktop_btn
+
+        open_job_btn = ""
+        if row_id and run.get("kind") in {"tailor", "letter"}:
+            open_job_btn = (
+                f'<p style="margin:10px 0">'
+                f'<a class="btn primary" href="{_e(_job_query(token, int(row_id), view))}">'
+                f'Open this job — apply using the generated files'
+                f'</a>'
+                f'</p>'
+            )
+
+        action_buttons = retry_btn + clean_all_btn + move_desktop_btn + open_job_btn
 
     back = (
         _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id)
