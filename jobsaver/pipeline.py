@@ -1007,6 +1007,12 @@ def tailor(
     command = [python_executable(), "run.py", "--posting", str(posting)]
     if letter_only:
         command.append("--letter-only")
+    if not gen_cv:
+        command.append("--no-gen-cv")
+    if not gen_email_letter:
+        command.append("--no-gen-email-letter")
+    if not gen_pdf_letter:
+        command.append("--no-gen-pdf-letter")
     if letter_structure:
         command.extend(["--letter-structure", letter_structure])
     command.extend(extra)
