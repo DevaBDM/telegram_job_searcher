@@ -197,7 +197,11 @@ button.accent:hover { background: #463363; }
 .posting-action-group.research-group { grid-column: 1 / -1; }
 .posting-action-group button { min-height: 42px; }
 .posting-action-group [value="tailor"] { background: #1f6feb; border-color: #5595ff; color: #fff; font-weight: 650; }
-.posting-action-group [value="letter"] { background: #173d4b; border-color: #2d7187; color: #c2f1ff; }
+.gen-select { display: flex; gap: 10px; align-items: center; border: 1px solid #404853; border-radius: 8px; padding: 6px 10px; background: #1e252c; }
+.gen-select legend { padding: 0 6px; font-size: 12px; color: #8a94a3; }
+.gen-checkbox { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #c7d2de; cursor: pointer; white-space: nowrap; }
+.gen-checkbox input { accent-color: #1f6feb; }
+.gen-checkbox:hover { color: #fff; }
 .posting-action-group [value="note"] { background: #35294c; border-color: #59427c; color: #e0d0ff; }
 .posting-action-group [value="note_applied"] { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
 .posting-action-group [value="check_existing"] { background: #262b33; border-color: #526071; }
@@ -1914,8 +1918,19 @@ def render_review(
       <section class="posting-action-group">
         <span class="posting-group-label">Application documents</span>
         <div class="posting-action-buttons">
-          <button class="primary" id="act-a" name="action" value="tailor" formtarget="_blank">Tailor CV + cover letter (a)</button>
-          <button id="act-l" name="action" value="letter" formtarget="_blank">Tailor cover letter only (l)</button>
+          <fieldset class="gen-select">
+            <legend>Generate</legend>
+            <label class="gen-checkbox">
+              <input type="checkbox" name="gen_email_letter" checked> Email cover letter
+            </label>
+            <label class="gen-checkbox">
+              <input type="checkbox" name="gen_pdf_letter" checked> PDF cover letter
+            </label>
+            <label class="gen-checkbox">
+              <input type="checkbox" name="gen_cv" checked> CV
+            </label>
+          </fieldset>
+          <button class="primary" id="act-tailor" name="action" value="tailor" formtarget="_blank">Tailor selected</button>
         </div>
       </section>
       <section class="posting-action-group">
@@ -2664,9 +2679,15 @@ def _run_agent(
     status: str = "",
     applied_date: str = "",
     similar_ids: list[int] | None = None,
+    gen_email_letter: bool = True,
+    gen_pdf_letter: bool = True,
+    gen_cv: bool = True,
 ) -> None:
     with AGENT_LOCK:
-        _run_agent_locked(config, run, row, body, action, status, applied_date, similar_ids)
+        _run_agent_locked(
+            config, run, row, body, action, status, applied_date, similar_ids,
+            gen_email_letter, gen_pdf_letter, gen_cv,
+        )
 
 
 def _note_outcome_succeeded(outcome: pipeline.RunOutcome) -> bool:
@@ -2846,6 +2867,9 @@ def _run_agent_locked(
     status: str = "",
     applied_date: str = "",
     similar_ids: list[int] | None = None,
+    gen_email_letter: bool = True,
+    gen_pdf_letter: bool = True,
+    gen_cv: bool = True,
 ) -> None:
     original = pipeline.safe_print
     pipeline.safe_print = _capture_into(run, original)
@@ -2875,8 +2899,11 @@ def _run_agent_locked(
                 run.process = proc
 
         letter_structure = str((run.task or {}).get("letter_structure") or "")
+        gen_email_letter = bool(getattr(run, "gen_email_letter", True))
+        gen_pdf_letter = bool(getattr(run, "gen_pdf_letter", True))
+        gen_cv = bool(getattr(run, "gen_cv", True))
+        letter_only = not gen_cv
         is_note_action = action not in {"tailor", "letter"}
-        letter_only = action == "letter"
         archive_summary = ""
         archive_error = ""
         archived_count = 0
@@ -2891,6 +2918,9 @@ def _run_agent_locked(
                 path,
                 letter_only=letter_only,
                 letter_structure=letter_structure,
+                gen_email_letter=gen_email_letter,
+                gen_pdf_letter=gen_pdf_letter,
+                gen_cv=gen_cv,
                 process_hook=_capture_process,
             )
             if outcome.ok:
@@ -2899,6 +2929,9 @@ def _run_agent_locked(
                         pipeline.read_posting(path),
                         outcome.changed,
                         letter_only=letter_only,
+                        gen_email_letter=gen_email_letter,
+                        gen_pdf_letter=gen_pdf_letter,
+                        gen_cv=gen_cv,
                         identity_context=str(_value(row, "post_text", "") or ""),
                     )
                     outcome.changed = filed
@@ -3080,6 +3113,9 @@ def _run_queued_agent(
             config, run, task.get("row"), str(task.get("posting") or ""),
             str(task.get("action") or ""), str(task.get("status") or ""),
             str(task.get("applied_date") or ""), list(task.get("similar_ids") or []),
+            bool(task.get("gen_email_letter", True)),
+            bool(task.get("gen_pdf_letter", True)),
+            bool(task.get("gen_cv", True)),
         )
     finally:
         with server.runs_lock:
@@ -3258,6 +3294,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self, run: _Run, row: Mapping[str, Any] | None, posting: str,
         action: str, status: str = "", applied_date: str = "",
         letter_structure: str = "", similar_ids: list[int] | None = None,
+        gen_email_letter: bool = True, gen_pdf_letter: bool = True, gen_cv: bool = True,
     ) -> None:
         run.task = {
             "row": dict(row) if row is not None else None,
@@ -3267,12 +3304,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "applied_date": applied_date,
             "letter_structure": letter_structure,
             "similar_ids": list(similar_ids or []),
+            "gen_email_letter": gen_email_letter,
+            "gen_pdf_letter": gen_pdf_letter,
+            "gen_cv": gen_cv,
         }
         run.action = action
         run.posting = posting
         run.run_status = status
         run.applied_date = applied_date
         run.similar_ids = list(similar_ids or [])
+        run.gen_email_letter = gen_email_letter
+        run.gen_pdf_letter = gen_pdf_letter
+        run.gen_cv = gen_cv
         with self.server.runs_lock:
             self.server.runs[run.id] = run
             self.server.write_queue.append(run.id)
@@ -4220,6 +4263,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     return
             else:
                 applied_date = ""
+
+        gen_email_letter = form.get("gen_email_letter") == "on"
+        gen_pdf_letter = form.get("gen_pdf_letter") == "on"
+        gen_cv = form.get("gen_cv") == "on"
+
         self._launch(
             row,
             posting,
@@ -4233,6 +4281,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             applied_date=applied_date,
             letter_structure=letter_structure,
             similar_ids=_parse_similar_ids(form.get("similar_ids", "")),
+            gen_email_letter=gen_email_letter,
+            gen_pdf_letter=gen_pdf_letter,
+            gen_cv=gen_cv,
         )
 
     def _start_paste(self, form: Mapping[str, str], token: str) -> None:
@@ -4245,6 +4296,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if not posting.strip():
             self._json(400, {"ok": False, "error": "Paste a posting first."})
             return
+        gen_email_letter = form.get("gen_email_letter") == "on"
+        gen_pdf_letter = form.get("gen_pdf_letter") == "on"
+        gen_cv = form.get("gen_cv") == "on"
         # Same as CLI p: not tied to the current saved row. Keep id only so
         # "back to the review" returns to the post you were looking at.
         run = _Run(action, form.get("id") or None)
@@ -4252,7 +4306,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.query = form.get("q", "")
         run.channel = form.get("channel", "")
         run.deadline = form.get("filter_deadline", "")
-        self._queue_agent_run(run, None, posting, action, letter_structure=letter_structure)
+        self._queue_agent_run(
+            run, None, posting, action, letter_structure=letter_structure,
+            gen_email_letter=gen_email_letter, gen_pdf_letter=gen_pdf_letter,
+            gen_cv=gen_cv,
+        )
         self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _start_fetch(self, token: str) -> None:
@@ -4287,13 +4345,19 @@ class ReviewHandler(BaseHTTPRequestHandler):
         applied_date: str = "",
         letter_structure: str = "",
         similar_ids: list[int] | None = None,
+        gen_email_letter: bool = True,
+        gen_pdf_letter: bool = True,
+        gen_cv: bool = True,
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
         run.view = view if view in {"archive", "focus", "similar"} else "active"
         run.query = query
         run.channel = channel
         run.deadline = deadline
-        self._queue_agent_run(run, row, posting, action, status, applied_date, letter_structure, similar_ids)
+        self._queue_agent_run(
+            run, row, posting, action, status, applied_date, letter_structure,
+            similar_ids, gen_email_letter, gen_pdf_letter, gen_cv,
+        )
         self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
     def _show_run(self, path: str, token: str) -> None:

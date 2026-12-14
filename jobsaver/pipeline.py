@@ -590,6 +590,9 @@ def archive_tailored_outputs(
     *,
     letter_only: bool = False,
     identity_context: str = "",
+    gen_email_letter: bool = True,
+    gen_pdf_letter: bool = True,
+    gen_cv: bool = True,
 ) -> tuple[list[str], str, str, str]:
     """Move this run's generated files into per-application ``specific`` folders.
 
@@ -597,12 +600,15 @@ def archive_tailored_outputs(
     moves only files changed by the just-finished run and rolls back if a move
     fails, so the next queued run can safely reuse the working paths.
     """
-    specs = [
-        (LETTER, SPECIFIC_LETTER_DIR, ""),
-        (LETTER_TEX, SPECIFIC_LETTER_DIR, " (PDF letter)"),
-        (LETTER_PDF, SPECIFIC_PDF_DIR, " (PDF letter)"),
-    ]
-    if not letter_only:
+    specs = []
+    if gen_email_letter:
+        specs.append((LETTER, SPECIFIC_LETTER_DIR, ""))
+    if gen_pdf_letter:
+        specs.extend([
+            (LETTER_TEX, SPECIFIC_LETTER_DIR, " (PDF letter)"),
+            (LETTER_PDF, SPECIFIC_PDF_DIR, " (PDF letter)"),
+        ])
+    if gen_cv:
         specs.extend([
             (CV_TEX, SPECIFIC_CV_DIR, ""),
             (CV_PDF, SPECIFIC_PDF_DIR, ""),
@@ -619,23 +625,37 @@ def archive_tailored_outputs(
         if resolved.is_file():
             generated_files.append(resolved)
 
-    role, organization, identity_source = identify_application(
-        posting, identity_context=identity_context
-    )
+    # The tailer model already read the posting and wrote the cover letter,
+    # which names the role and hiring organization in its opening/TARGET line.
+    # Prefer that over a separate guess; fall back to identify_application only
+    # when the generated files don't reveal it.
     gen_role, gen_org = _identity_from_generated_files(generated_files)
-    used_generated = False
-    if _is_unknown_org(organization) and gen_org:
-        organization = gen_org
-        used_generated = True
-    if _is_unknown_role(role) and gen_role:
+    role, organization, identity_source = "", "", ""
+    used_generated = bool(gen_role or gen_org)
+    if gen_role:
         role = gen_role
-        used_generated = True
+    if gen_org:
+        organization = gen_org
+    if not role or not organization:
+        fallback_role, fallback_org, fallback_source = identify_application(
+            posting, identity_context=identity_context
+        )
+        if not role:
+            role = fallback_role
+        if not organization:
+            organization = fallback_org
+        if not identity_source:
+            identity_source = fallback_source
     if used_generated:
         identity_source = (
             "generated documents"
-            if identity_source == "posting fallback"
+            if not identity_source or identity_source in {"posting fallback", "heuristics"}
             else f"{identity_source} + generated documents"
         )
+    if _is_unknown_org(organization) and gen_org:
+        organization = gen_org
+    if _is_unknown_role(role) and gen_role:
+        role = gen_role
 
     stem = f"{_filename_part(role)} — {_filename_part(organization)}"
     selected = [
@@ -976,6 +996,9 @@ def tailor(
     letter_structure: str = "",
     extra: Sequence[str] = (),
     process_hook: Any = None,
+    gen_email_letter: bool = True,
+    gen_pdf_letter: bool = True,
+    gen_cv: bool = True,
 ) -> RunOutcome:
     """Run ``agent_tailer/run.py`` on one posting file (documents are its call)."""
     preparation = _ensure_agent_context("agent_tailer", TAILER_DIR)
@@ -991,7 +1014,7 @@ def tailor(
         "agent_tailer",
         command,
         TAILER_DIR,
-        title="agent_tailer — CV + cover letter" if not letter_only else "agent_tailer — cover letter only",
+        title="agent_tailer — CV + cover letter" if gen_cv else "agent_tailer — cover letter only",
         process_hook=process_hook,
     )
     return RunOutcome("agent_tailer", list(command), code, seconds, changed, output=output)
