@@ -6,6 +6,7 @@ import json
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -74,6 +75,49 @@ class TailorModelsTests(unittest.TestCase):
         self.assertIn("online", tailor_models.status_summary())
         self.assertEqual(tailor_models.status_class(), "ok")
 
+    def test_waiting_request_shows_live_seconds_and_activity(self):
+        started = (datetime.now(timezone.utc) - timedelta(seconds=12)).isoformat(
+            timespec="seconds"
+        )
+        self.status.write_text(json.dumps({
+            "active": "online",
+            "model": "anthropic/claude",
+            "online_configured": True,
+            "endpoint": "https://openrouter.ai/api/v1",
+            "activity": {
+                "phase": "waiting",
+                "target": "openrouter key 1 · anthropic/claude",
+                "model": "anthropic/claude",
+                "started_at": started,
+                "messages": 14,
+                "chars": 12000,
+            },
+        }), encoding="utf-8")
+        payload = tailor_models.status_payload()
+        self.assertGreaterEqual(payload["activity"]["seconds"], 12)
+        summary = tailor_models.status_summary(payload)
+        self.assertIn("waiting", summary)
+        activity = tailor_models.activity_summary(payload)
+        self.assertIn("waiting for the reply", activity)
+        self.assertIn("12,000 chars sent", activity)
+
+    def test_answered_request_reports_both_directions(self):
+        payload = {
+            "active": "online",
+            "model": "anthropic/claude",
+            "activity": {
+                "phase": "answered",
+                "target": "openrouter key 1 · anthropic/claude",
+                "seconds": 8.4,
+                "chars": 12000,
+                "content_chars": 640,
+            },
+        }
+        activity = tailor_models.activity_summary(payload)
+        self.assertIn("reply received", activity)
+        self.assertIn("8s", activity)
+        self.assertIn("640 chars received", activity)
+
     def test_run_page_polls_without_a_meta_refresh_and_shows_the_model(self):
         self.status.write_text(json.dumps({
             "active": "local",
@@ -104,8 +148,50 @@ class TailorModelsTests(unittest.TestCase):
         self.assertNotIn('<meta http-equiv="refresh"', page)
         self.assertIn("tailor-status-card", page)
         self.assertIn("quota exhausted", page)
+        self.assertIn("tailor-activity", page)
         self.assertIn('"/run/" + runId', page)
         self.assertIn("Running tailor", page)
+
+    def test_run_page_shows_the_live_connection_while_waiting(self):
+        started = (datetime.now(timezone.utc) - timedelta(seconds=12)).isoformat(
+            timespec="seconds"
+        )
+        self.status.write_text(json.dumps({
+            "active": "online",
+            "model": "anthropic/claude",
+            "endpoint": "https://openrouter.ai/api/v1",
+            "online_configured": True,
+            "activity": {
+                "phase": "waiting",
+                "target": "openrouter key 1 · anthropic/claude",
+                "model": "anthropic/claude",
+                "started_at": started,
+                "messages": 14,
+                "chars": 12000,
+            },
+        }), encoding="utf-8")
+        run = {
+            "id": "run2",
+            "kind": "tailor",
+            "status": "running",
+            "lines": ["[online] -> openrouter key 1 · waiting for reply…"],
+            "summary": "",
+            "changed": [],
+            "ok": False,
+            "error": "",
+            "queue_position": 0,
+            "seconds": 13.0,
+            "action": "tailor",
+            "posting": "",
+            "run_status": "",
+            "applied_date": "",
+            "similar_ids": [],
+        }
+        page = web.render_run(run, token="tok", row_id=1310).decode("utf-8")
+        self.assertIn("waiting for the reply", page)
+        self.assertIn("12,000 chars sent", page)
+        self.assertIn("openrouter key 1", page)
+        self.assertIn("https://openrouter.ai/api/v1", page)
 
     def test_settings_page_masks_keys_and_has_the_form(self):
         config = tailor_models.load()

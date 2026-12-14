@@ -289,6 +289,32 @@ class ReviewOrderTests(unittest.TestCase):
         # Unknown deadlines first, oldest post first, then dated posts by deadline.
         self.assertEqual(self._ids(self.store.review_jobs(null_first=True)), [4, 5, 3, 1, 2])
 
+    def test_same_deadline_ranks_more_matched_keywords_first(self):
+        # (message_id, deadline, matched keywords)
+        entries = [
+            (10, "2026-12-01", ["python"]),
+            (11, "2026-12-01", ["python", "backend", "remote"]),
+            (12, "2026-12-01", ["python", "sql"]),
+            (13, "2026-11-30", ["python"]),
+        ]
+        for message_id, deadline, matched in entries:
+            self.store.record_saved(
+                chat_id=-1001,
+                chat_title="Test",
+                message_id=message_id,
+                message_date="2026-11-20T09:00:00+00:00",
+                matched=matched,
+                mode="local",
+                link=f"https://t.me/test/{message_id}",
+                deadline=deadline,
+            )
+        # 13 has the earlier deadline.  The 12-01 posts tie on deadline, so the
+        # one with three matched keywords (11) beats two (12) and one (10).
+        self.assertEqual(
+            self._ids(self.store.review_jobs()),
+            [1, 2, 13, 11, 12, 10, 3, 5, 4],
+        )
+
 
 class RuleAuditTests(unittest.TestCase):
     def setUp(self):

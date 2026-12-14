@@ -70,6 +70,16 @@ CREATE TABLE IF NOT EXISTS scan_audit (
 CREATE INDEX IF NOT EXISTS idx_scan_audit_decision_date ON scan_audit (decision, message_date);
 """
 
+# Number of matched keywords in the comma-joined ``matched`` column.  The
+# review list breaks a deadline tie with this: a post that matched more rules
+# ranks above one that matched fewer, regardless of match_score.
+_MATCHED_COUNT = (
+    "CASE WHEN saved_messages.matched IS NULL "
+    "OR TRIM(saved_messages.matched) = '' THEN 0 "
+    "ELSE (LENGTH(saved_messages.matched) "
+    "- LENGTH(REPLACE(saved_messages.matched, ',', '')) + 1) END"
+)
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -535,11 +545,14 @@ class Store:
     ) -> list[sqlite3.Row]:
         """Saved posts in review order.
 
-        Default: highest match score first, then soonest deadline; jobs without
-        a score or deadline sort after jobs with those values.
+        Default: soonest deadline first; posts with no deadline come last.  A
+        deadline tie is broken by the number of matched keywords, so a post
+        that matched five rules ranks above one that matched one.  Remaining
+        ties use match score, then the newest posting.
 
-        With ``null_first``: within each score group, posts without a deadline
-        come first, ordered by posting date (oldest first), then dated posts.
+        With ``null_first``: posts without a deadline come first (oldest
+        posting first) instead of last; dated posts still sort by deadline and
+        then by matched-keyword count.
 
         With ``archived``: the posts hidden from the normal flow instead, most
         recently archived first. Archived posts never appear in the default
@@ -554,21 +567,26 @@ class Store:
         if archived:
             order = " ORDER BY saved_messages.archived_at DESC, saved_messages.id DESC"
         elif null_first:
-            order = """
-                ORDER BY CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END,
-                         saved_messages.match_score DESC,
-                         CASE WHEN saved_messages.deadline IS NULL THEN 0 ELSE 1 END,
-                         CASE WHEN saved_messages.deadline IS NULL THEN saved_messages.message_date END ASC,
+            order = f"""
+                ORDER BY CASE WHEN saved_messages.deadline IS NULL
+                              OR saved_messages.deadline = '' THEN 0 ELSE 1 END,
                          saved_messages.deadline,
+                         {_MATCHED_COUNT} DESC,
+                         CASE WHEN saved_messages.deadline IS NULL
+                              THEN saved_messages.message_date END ASC,
+                         CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END,
+                         saved_messages.match_score DESC,
                          saved_messages.message_date DESC,
                          saved_messages.id
             """
         else:
-            order = """
-                ORDER BY CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END,
-                         saved_messages.match_score DESC,
-                         CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END,
+            order = f"""
+                ORDER BY CASE WHEN saved_messages.deadline IS NULL
+                              OR saved_messages.deadline = '' THEN 1 ELSE 0 END,
                          saved_messages.deadline,
+                         {_MATCHED_COUNT} DESC,
+                         CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END,
+                         saved_messages.match_score DESC,
                          saved_messages.message_date DESC,
                          saved_messages.id
             """

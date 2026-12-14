@@ -8,8 +8,8 @@ dependency.
 
 What the pages do
 -----------------
-    * ``/``            one-at-a-time review, same walk as
-                       ``python main.py --review --null-first``
+    * ``/``            one-at-a-time review, ordered by deadline (soonest
+                       first) and then by how many keywords matched
     * ``/job/<id>``    the same review card for that saved post
     * ``/run/<id>``    live output of an agent_tailer / agent_jobnote run
 
@@ -568,6 +568,10 @@ SCRIPT = r"""
         cardText.textContent = snapshot.tailor_summary;
         cardText.className = "chip " + (snapshot.tailor_class || "");
       }
+      var activity = document.getElementById("tailor-activity");
+      if (activity && snapshot.tailor_activity !== undefined) {
+        activity.textContent = snapshot.tailor_activity || "no request sent yet";
+      }
       var header = document.getElementById("tailor-status");
       if (header) {
         header.textContent = snapshot.tailor_summary;
@@ -845,7 +849,7 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
   <a class="chip {_e(tailor_class)}" id="tailor-status" href="{_e(tailor_href)}"
      title="Online model, API keys and the last routing decision">{_e(tailor_label)}</a>
   <span class="counts">{counts}</span>
-  <span class="keys">null-first · same keys as <code>--review</code></span>
+  <span class="keys">deadline first · ties by matched keywords</span>
   <form method="post" action="/clean-specific" style="margin-left:auto" onsubmit="return confirm('Delete every file under CV/specific, CoverLetters/specific and pdf/specific? This cannot be undone.')">
     {_token_input(token)}
     <button class="danger" type="submit">Clean all specific folders</button>
@@ -1658,9 +1662,10 @@ def render_review(
   {related_group}
 </div>
 <p class="hint">
-  Same walk as <code>--review --null-first</code>: posts with no deadline first
-  (oldest posted first), then dated posts by deadline, within descending match
-  score groups. Higher scores are reviewed first; deadline breaks score ties.
+  Sorted by deadline: the soonest deadline is reviewed first, and posts with no
+  deadline come last. When two posts share a deadline, the one that matched
+  more keywords comes first. The CLI keeps the same walk; use
+  <code>--review --null-first</code> to put undated posts at the top instead.
   Keys work anywhere except inside a text field.
 </p>
 """
@@ -1725,7 +1730,15 @@ def render_review(
             existing_artifacts, token, f"/job/{_e(_value(row, 'id'))}/open-artifact", referer=job_page
         )
         artifacts = (
-            f'<div class="card"><strong>Last run produced</strong><ul>{items}</ul></div>'
+            f'<div class="card"><strong>Last run produced</strong>'
+            f'<ul>{items}</ul>'
+            f'<form method="post" action="/job/{_e(_value(row, "id"))}/clean-artifacts"'
+            f' style="margin-top:8px"'
+            f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
+            f'{_hidden_filters(token, view, query, channel, deadline)}'
+            f'<button class="danger" type="submit">Clean this job\'s files</button>'
+            f'<span class="sub"> Only this job. The header button clears every job.</span>'
+            f'</form></div>'
         )
 
     posted = _day(_value(row, "message_date")) or "unknown"
@@ -1986,7 +1999,15 @@ def render_in_person(
             )
             artifact_block = (
                 '<div class="artifact-block"><strong>Tailored documents</strong>'
-                f'<ul class="artifact-list">{items}</ul></div>'
+                f'<ul class="artifact-list">{items}</ul>'
+                f'<form method="post" action="/job/{_e(row_id)}/clean-artifacts"'
+                f' style="margin-top:8px"'
+                f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
+                f'{_token_input(token)}'
+                '<input type="hidden" name="return_view" value="in_person">'
+                '<input type="hidden" name="view" value="in_person">'
+                '<button class="danger" type="submit">Clean this job\'s files</button>'
+                '</form></div>'
             )
         else:
             artifact_block = (
@@ -2210,6 +2231,11 @@ def render_tailor_models(
         f'<span class="chip {_e(tailor_models.status_class(dict(status)))}">'
         f'{_e(tailor_models.status_summary(dict(status)))}</span>'
     )
+    activity_line = tailor_models.activity_summary(dict(status))
+    activity_html = (
+        f'<p class="sub" id="tailor-activity">{_e(activity_line)}</p>'
+        if activity_line else ""
+    )
     status_detail = ""
     if status:
         status_detail = f'<pre class="show">{_e(json.dumps(dict(status), ensure_ascii=False, indent=2))}</pre>'
@@ -2225,6 +2251,7 @@ def render_tailor_models(
   llama-server takes over. If neither is reachable the run fails with one
   message that names both problems.</p>
   <p>{status_chip} <a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+  {activity_html}
   {f'<div class="card"><strong>{_e(message)}</strong></div>' if message else ''}
 </div>
 
@@ -2402,12 +2429,17 @@ def render_run(
         tailor_payload = run.get("tailor_status") or tailor_models.status_payload()
         tailor_summary = tailor_models.status_summary(tailor_payload)
         tailor_class = tailor_models.status_class(tailor_payload)
+        activity = tailor_models.activity_summary(tailor_payload)
+        endpoint = str((tailor_payload or {}).get("endpoint") or "")
+        reason = str((tailor_payload or {}).get("reason") or "")
+        connection = " · ".join(part for part in (reason, endpoint) if part)
         tailor_card = (
             f'<div class="card" id="tailor-status-card">'
             f'<span class="chip {_e(tailor_class)}" id="tailor-status-text">{_e(tailor_summary)}</span> '
-            f'<span class="sub">{_e(str((tailor_payload or {}).get("reason") or ""))}</span> '
             f'<a class="btn" href="/tailor-models?{urlencode({"t": token})}">Change model or keys</a>'
-            f'</div>'
+            f'<div class="sub" id="tailor-activity">{_e(activity or "no request sent yet")}</div>'
+            + (f'<div class="sub" id="tailor-connection">{_e(connection)}</div>' if connection else "")
+            + '</div>'
         )
 
     body = f"""
@@ -2442,6 +2474,13 @@ def _artifact_open_label(path: str) -> str:
         ".md": "Open in Obsidian",
         ".tex": "Open in nvim",
     }.get(suffix, "Open file")
+
+
+# Shown before deleting only the chosen job's tailored files (not the note).
+_CLEAN_JOB_CONFIRM = (
+    "Delete every tailored file saved for this job? "
+    "The job note and posting text stay. This cannot be undone."
+)
 
 
 def _existing_artifacts(entry: Mapping[str, Any]) -> list[str]:
@@ -3177,6 +3216,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._analysis_item_action(path, form, token)
             elif method == "POST" and path.startswith("/job/") and path.endswith("/open-artifact"):
                 self._open_saved_artifact(path, form, token)
+            elif method == "POST" and path.startswith("/job/") and path.endswith("/clean-artifacts"):
+                self._clean_job_artifacts(path, form, token)
             elif method == "GET" and path.startswith("/job/") and path.endswith("/text"):
                 self._post_text_status(path, token)
             elif method == "GET" and path.startswith("/job/"):
@@ -3349,6 +3390,49 @@ class ReviewHandler(BaseHTTPRequestHandler):
         msg = f"Deleted {_e(relative)}." if ok else f"Could not delete {_e(relative)}."
         self._json(200, {"ok": ok, "msg": msg, "path": relative})
 
+    def _clean_job_artifacts(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Delete only the tailored files recorded for this one job.
+
+        ``/clean-specific`` wipes every tailored document in the vault; this is
+        the per-job equivalent.  The job note and stored posting stay, because
+        they belong to the application record rather than to the generated
+        output folders.
+        """
+        row_id = path[len("/job/") : -len("/clean-artifacts")]
+        row = self._row(row_id)
+        if row is None:
+            self._json(404, {"ok": False, "error": "That saved job is no longer available."})
+            return
+        key = pipeline.state_key(row)
+        entry = pipeline.entry_for(key)
+        deleted = pipeline.clean_artifacts_for_entry(entry)
+        pipeline.record(key, artifacts=[])
+        if form.get("return_view") == "in_person":
+            destination = _in_person_query(token)
+        else:
+            view = form.get("view") if form.get("view") in {"archive", "trash", "focus", "similar"} else "active"
+            destination = _review_query(
+                token,
+                view=view,
+                query=form.get("q", ""),
+                channel=form.get("channel", ""),
+                deadline=form.get("filter_deadline", ""),
+                row_id=int(row["id"]),
+            )
+        msg = (
+            f"Deleted {len(deleted)} tailored file(s) for this job."
+            if deleted else "No tailored files were left for this job."
+        )
+        self._json(
+            200,
+            {
+                "ok": True,
+                "msg": msg,
+                "deleted": deleted,
+                "redirect": destination + "&" + urlencode({"msg": msg}),
+            },
+        )
+
     def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:
         try:
             weeks = int(form.get("weeks", "2"))
@@ -3374,13 +3458,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         selected_id: str = "",
     ) -> tuple[list[Any], int, int, int, int]:
         with self._store() as store:
-            active_rows = list(store.review_jobs(null_first=True, archived=False))
+            active_rows = list(store.review_jobs(archived=False))
             if view == "trash":
                 rows = list(store.trash_jobs())
             elif view == "focus":
                 rows = list(store.focus_jobs())
             elif view == "archive":
-                rows = list(store.review_jobs(null_first=True, archived=True))
+                rows = list(store.review_jobs(archived=True))
             else:
                 rows = active_rows
             total_saved = store.count_saved()
@@ -4225,6 +4309,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             snapshot["tailor_status"] = payload
             snapshot["tailor_summary"] = tailor_models.status_summary(payload)
             snapshot["tailor_class"] = tailor_models.status_class(payload)
+            snapshot["tailor_activity"] = tailor_models.activity_summary(payload)
         accept = (self.headers.get("Accept") or "")
         if "application/json" in accept:
             self._json(200, snapshot)

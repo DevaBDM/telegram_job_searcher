@@ -746,6 +746,26 @@ def _vault_file(value: Any) -> Path | None:
     return target if target.is_file() else None
 
 
+def _delete_vault_files(candidates: Sequence[Any]) -> list[str]:
+    """Unlink existing vault files, ignoring duplicates and outside paths."""
+    deleted: list[str] = []
+    seen: set[str] = set()
+    for item in candidates:
+        value = str(item)
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        target = _vault_file(value)
+        if target is None:
+            continue
+        try:
+            target.unlink()
+            deleted.append(rel(target))
+        except OSError:
+            pass
+    return deleted
+
+
 def clean_generated_for_entry(entry: Mapping[str, Any]) -> list[str]:
     """Delete every file generated for one saved job.
 
@@ -762,22 +782,21 @@ def clean_generated_for_entry(entry: Mapping[str, Any]) -> list[str]:
         value = entry.get(field)
         if value:
             candidates.append(str(value))
+    return _delete_vault_files(candidates)
 
-    deleted: list[str] = []
-    seen: set[str] = set()
-    for item in candidates:
-        if item in seen:
-            continue
-        seen.add(item)
-        target = _vault_file(item)
-        if target is None:
-            continue
-        try:
-            target.unlink()
-            deleted.append(rel(target))
-        except OSError:
-            pass
-    return deleted
+
+def clean_artifacts_for_entry(entry: Mapping[str, Any]) -> list[str]:
+    """Delete only the tailored documents recorded for one saved job.
+
+    This is the per-job version of :func:`clean_specific_folders`: it removes
+    the CV, cover-letter and PDF files that the last tailoring run filed for
+    this job and keeps the job note and posting text.  Returns the deleted
+    vault-relative paths.
+    """
+    artifacts = entry.get("artifacts") or []
+    if not isinstance(artifacts, (list, tuple)):
+        return []
+    return _delete_vault_files(str(item) for item in artifacts)
 
 
 # --------------------------------------------------------------------------- #

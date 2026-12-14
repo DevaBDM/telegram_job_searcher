@@ -14,6 +14,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -183,7 +184,34 @@ def status_payload() -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {}
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict):
+        return {}
+    _refresh_activity_seconds(data)
+    return data
+
+
+def _refresh_activity_seconds(data: dict[str, Any]) -> None:
+    """Compute live "waiting" seconds in the reader, not only in the writer.
+
+    The agent stores ``started_at`` when it sends a request and rewrites the
+    file on a heartbeat.  Between heartbeats the run page would otherwise show
+    a stale number, so the UI derives the age from the timestamp.
+    """
+    activity = data.get("activity")
+    if not isinstance(activity, dict) or activity.get("phase") != "waiting":
+        return
+    started = activity.get("started_at")
+    if not isinstance(started, str) or not started:
+        return
+    try:
+        began = datetime.fromisoformat(started)
+    except ValueError:
+        return
+    if began.tzinfo is None:
+        began = began.replace(tzinfo=timezone.utc)
+    seconds = (datetime.now(timezone.utc) - began.astimezone(timezone.utc)).total_seconds()
+    if seconds >= 0:
+        activity["seconds"] = round(seconds, 1)
 
 
 def clear_status() -> None:
@@ -205,7 +233,7 @@ def status_summary(payload: dict[str, Any] | None = None) -> str:
     active = str(data.get("active") or "")
     model = str(data.get("model") or "local")
     if active == "online":
-        return f"Tailor: online · {model}"
+        return f"Tailor: online · {model}{_waiting_suffix(data)}"
     if data.get("online_exhausted"):
         return f"Tailor: online quota exhausted — using local · {model}"
     if data.get("online_configured"):
@@ -214,6 +242,46 @@ def status_summary(payload: dict[str, Any] | None = None) -> str:
     if model in {"", "local"}:
         return "Tailor: local model"
     return f"Tailor: local · {model}"
+
+
+def _waiting_suffix(data: dict[str, Any]) -> str:
+    activity = data.get("activity")
+    if not isinstance(activity, dict) or activity.get("phase") != "waiting":
+        return ""
+    seconds = activity.get("seconds")
+    if isinstance(seconds, (int, float)):
+        return f" · waiting {seconds:.0f}s"
+    return " · waiting"
+
+
+def activity_summary(payload: dict[str, Any] | None = None) -> str:
+    """A readable live line: target, phase, elapsed, chars moved."""
+    data = payload if payload is not None else status_payload()
+    activity = data.get("activity") if isinstance(data, dict) else None
+    if not isinstance(activity, dict) or not activity:
+        return ""
+    phase = str(activity.get("phase") or "")
+    target = str(activity.get("target") or data.get("model") or "")
+    parts: list[str] = []
+    if target:
+        parts.append(target)
+    parts.append(
+        {
+            "waiting": "sent the request; waiting for the reply",
+            "answered": "reply received",
+            "failed": "request failed",
+        }.get(phase, phase or "unknown")
+    )
+    seconds = activity.get("seconds")
+    if isinstance(seconds, (int, float)) and seconds >= 0:
+        parts.append(f"{seconds:.0f}s")
+    chars = activity.get("chars")
+    if isinstance(chars, int) and chars:
+        parts.append(f"{chars:,} chars sent")
+    received = activity.get("content_chars")
+    if isinstance(received, int) and received:
+        parts.append(f"{received:,} chars received")
+    return " · ".join(parts)
 
 
 def status_class(payload: dict[str, Any] | None = None) -> str:

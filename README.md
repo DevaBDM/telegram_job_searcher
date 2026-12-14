@@ -394,13 +394,15 @@ default.
 python main.py --stats
 ```
 
-### Review saved matches by score, then deadline
+### Review saved matches by deadline, then matched keywords
 
-`python main.py --review` walks saved posts from highest match score to lowest;
-deadline breaks ties, with unknown deadlines last. Each post shows its 0–1 score
-and deadline, and opens directly in
-Telegram Desktop through a `tg://` deep link — nothing is re-sent to Saved
-Messages during review.
+`python main.py --review` walks saved posts from the soonest deadline to the
+latest; posts whose deadline could not be extracted come last. When two posts
+share a deadline, the one that matched more keywords is reviewed first, so a
+post that hit five rules sits above one that hit one. Each post shows its
+deadline, 0–1 score and matched rules, and opens directly in Telegram Desktop
+through a `tg://` deep link — nothing is re-sent to Saved Messages during
+review.
 
 ```bash
 python main.py --review
@@ -409,9 +411,9 @@ python main.py --review
 python main.py --review --null-first
 ```
 
-`--null-first` puts unknown-deadline posts first within each score group,
-ordered by posting date (oldest first). Each heading shows its match score,
-matched rule, deadline, and posting date:
+`--null-first` puts unknown-deadline posts first, ordered by posting date
+(oldest first). Each heading shows its match score, matched rule, deadline,
+and posting date:
 
 ```
 [1/395] id=17 Shegerjobs.com matched=agent_filter_jobs: INCLUDE score=0.88 deadline=unknown posted=2026-11-16
@@ -496,8 +498,10 @@ many weeks past the deadline a job must be; hidden and already trashed jobs are
 left alone. Trashed jobs can be restored from the Trash tab.
 The web header on every page includes **Clean all specific folders**, which
 deletes everything under `CV/specific`, `CoverLetters/specific`, and
-`pdf/specific`; each artifact also has its own **Clean** button.
-The review filter includes a calendar deadline picker and quick **Today**,
+`pdf/specific`; each artifact also has its own **Clean** button. A job's
+**Last run produced** card adds **Clean this job's files**, which deletes only
+that job's tailored CV/letter/PDF and keeps the note and posting text. The
+review filter includes a calendar deadline picker and quick **Today**,
 **Tomorrow**, and **After Tomorrow** links.
 When a post has similar matches, **Trash all similar** (`t`) moves that group to
 Trash. Active posts whose content is at least 90% similar and whose job titles are
@@ -578,11 +582,12 @@ ai_filter:
 The model returns only a 0–1 match score. Python makes the include/exclude
 decision using `ai_filter.minimum_score`: raise it to narrow the saved list,
 lower it to include more adjacent roles. The default is `0.70`. The review
-queue shows each score and sorts by score descending, with deadline as the
-next sort key. The Rule analysis page shows each post's score and has a slider
-for this cutoff. Applying it immediately reclassifies scored audit posts,
-updates the active review queue, and opens the refreshed list without another
-model run. Jobs intentionally archived or moved to Trash stay there.
+queue sorts by deadline, then by the number of matched keywords; score is shown
+but only used after those keys tie. The Rule analysis page shows each post's
+score and has a slider for this cutoff. Applying it immediately reclassifies
+scored audit posts, updates the active review queue, and opens the refreshed
+list without another model run. Jobs intentionally archived or moved to Trash
+stay there.
 
 If the model server or agent is unavailable during an opted-in scan, JobSaver
 logs one warning and continues with keyword rules. Historical audits follow the

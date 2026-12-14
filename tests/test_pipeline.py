@@ -555,6 +555,16 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('<span class="chip warn">in person</span>', page)
         self.assertIn("Mark as online application", page)
 
+    def test_job_page_can_clean_only_this_jobs_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc = Path(tmp) / "letter.pdf"
+            doc.write_bytes(b"x")
+            with patch.object(web, "_existing_artifacts", return_value=[str(doc)]):
+                page = self._render_review_row()
+        self.assertIn('action="/job/42/clean-artifacts"', page)
+        self.assertIn("Clean this job's files", page)
+        self.assertIn("Only this job", page)
+
     def test_render_in_person_lists_the_tailored_documents(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -575,6 +585,7 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("In-person applications", page)
         self.assertIn("Tailored documents", page)
         self.assertIn(str(doc), page)
+        self.assertIn('action="/job/9/clean-artifacts"', page)
         self.assertIn("Mark as online", page)
 
     def test_layout_has_clean_all_and_in_person_link_everywhere(self):
@@ -655,6 +666,64 @@ class InPersonStoreTests(unittest.TestCase):
 
 
 class GeneratedFileCleanupTests(TempWork):
+    def test_clean_artifacts_for_entry_keeps_note_and_posting(self):
+        root = Path(self._tmp.name)
+        artifact = root / "cv.pdf"
+        artifact.write_bytes(b"x")
+        note = root / "note.md"
+        note.write_text("n", encoding="utf-8")
+        posting = root / "posting.md"
+        posting.write_text("p", encoding="utf-8")
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            deleted = pipeline.clean_artifacts_for_entry(
+                {
+                    "artifacts": [str(artifact)],
+                    "note": str(note),
+                    "posting": str(posting),
+                }
+            )
+        self.assertFalse(artifact.exists())
+        self.assertTrue(note.exists())
+        self.assertTrue(posting.exists())
+        self.assertEqual(len(deleted), 1)
+
+    def test_review_handler_cleans_only_the_selected_job(self):
+        root = Path(self._tmp.name)
+        artifact = root / "letter.pdf"
+        artifact.write_bytes(b"x")
+        note = root / "note.md"
+        note.write_text("n", encoding="utf-8")
+        row = {"id": 5, "chat_id": -1, "message_id": 2}
+
+        class FakeHandler:
+            def _row(self, row_id):
+                return row if str(row_id) == "5" else None
+
+            def _json(self, code, payload):
+                self.code, self.payload = code, payload
+
+        fake = FakeHandler()
+        recorded = {}
+        key = pipeline.state_key(row)
+        with patch.object(pipeline, "VAULT_ROOT", root), patch.object(
+            pipeline,
+            "entry_for",
+            return_value={"artifacts": [str(artifact)], "note": str(note)},
+        ), patch.object(
+            pipeline,
+            "record",
+            side_effect=lambda state_key, **fields: recorded.update({state_key: fields}),
+        ):
+            web.ReviewHandler._clean_job_artifacts(
+                fake, "/job/5/clean-artifacts", {"view": "active"}, "tok"
+            )
+        self.assertEqual(fake.code, 200)
+        self.assertTrue(fake.payload["ok"])
+        self.assertFalse(artifact.exists())
+        self.assertTrue(note.exists())
+        self.assertEqual(recorded[key]["artifacts"], [])
+        self.assertIn("redirect", fake.payload)
+
     def test_clean_generated_for_entry_deletes_artifacts_note_and_posting(self):
         root = Path(self._tmp.name)
         artifact = root / "cv.pdf"
