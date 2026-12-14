@@ -562,7 +562,8 @@ class Store:
             " WHERE saved_messages.archived_at IS NOT NULL AND saved_messages.deleted_at IS NULL"
             if archived
             else " WHERE saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
-                 "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0"
+                 "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
+                 "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person')"
         )
         if archived:
             order = " ORDER BY saved_messages.archived_at DESC, saved_messages.id DESC"

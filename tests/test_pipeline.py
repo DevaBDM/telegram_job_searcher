@@ -664,6 +664,37 @@ class InPersonStoreTests(unittest.TestCase):
                 store.set_apply_mode(first["chat_id"], first["message_id"], None)
                 self.assertEqual(store.count_in_person(), 0)
 
+    def test_in_person_jobs_are_hidden_from_active_review_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link=None,
+                )
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=2, message_date=None,
+                    matched=[], mode="copy", link=None,
+                )
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=3, message_date=None,
+                    matched=[], mode="copy", link=None,
+                )
+                online = store.find_saved(-1, 1)
+                in_person = store.find_saved(-1, 2)
+                unset = store.find_saved(-1, 3)
+                store.set_apply_mode(
+                    in_person["chat_id"], in_person["message_id"], "in_person"
+                )
+                active_ids = {int(item["id"]) for item in store.review_jobs()}
+                self.assertIn(int(online["id"]), active_ids)
+                self.assertIn(int(unset["id"]), active_ids)
+                self.assertNotIn(int(in_person["id"]), active_ids)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(in_person["id"])],
+                )
+
 
 class GeneratedFileCleanupTests(TempWork):
     def test_clean_artifacts_for_entry_keeps_note_and_posting(self):
