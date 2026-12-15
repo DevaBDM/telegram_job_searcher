@@ -1807,7 +1807,7 @@ def render_review(
             f'</form>'
             f'<form method="post" action="/job/{_e(_value(row, "id"))}/move-to-desktop">'
             f'{_hidden_filters(token, view, query, channel, deadline)}'
-            f'<button class="accent" type="submit">Copy CV + cover letter to Desktop</button>'
+            f'<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
             f'</form>'
             f'<span class="sub">Only this job. The header button clears every job.</span>'
             f'</div></div>'
@@ -2095,7 +2095,7 @@ def render_in_person(
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
-                '<button class="accent" type="submit">Copy CV + cover letter to Desktop</button>'
+                '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
                 '</form>'
                 '</div></div>'
             )
@@ -3581,11 +3581,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         )
 
     def _move_job_artifacts_to_desktop(self, path: str, form: Mapping[str, str], token: str) -> None:
-        """Copy this job's CV PDF and cover-letter PDF to the Desktop.
+        """Copy this job's CV PDF and cover-letter PDF to Desktop/tailored.
 
-        Only those two PDFs are copied, onto the Desktop itself and renamed to
-        ``cv_dawit_berhan.pdf`` / ``cover_letter.pdf``.  The generated originals
-        stay in the vault (use the Clean button to remove them).
+        Only those two PDFs are copied, into the ``tailored`` folder on the
+        Desktop and renamed to ``cv_dawit_berhan.pdf`` / ``cover_letter.pdf``.
+        The generated originals stay in the vault (use Clean to remove them).
         """
         row_id = path[len("/job/") : -len("/move-to-desktop")]
         row = self._row(row_id)
@@ -3600,10 +3600,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         try:
             copied, target_dir = pipeline.copy_job_pdfs_to_desktop(artifacts)
         except Exception as exc:  # noqa: BLE001
-            self._json(500, {"ok": False, "error": f"Could not copy to the Desktop: {exc}"})
+            self._json(500, {"ok": False, "error": f"Could not copy to Desktop/tailored: {exc}"})
             return
         names = ", ".join(Path(item).name for item in copied)
-        msg = f"Copied to the Desktop: {names}." if copied else "No CV or cover-letter PDF was found for this job."
+        msg = f"Copied to Desktop/tailored: {names}." if copied else "No CV or cover-letter PDF was found for this job."
         self._json(200, {"ok": True, "msg": msg, "copied": copied, "target_dir": target_dir})
 
     def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:

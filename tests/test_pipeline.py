@@ -608,7 +608,7 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Clean this job's files", page)
         self.assertIn("Only this job", page)
         self.assertIn('action="/job/42/move-to-desktop"', page)
-        self.assertIn("Copy CV + cover letter to Desktop", page)
+        self.assertIn("Copy CV + cover letter to Desktop/tailored", page)
 
     def test_render_in_person_lists_the_tailored_documents(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -848,7 +848,7 @@ class CopyToDesktopTests(TempWork):
     def test_only_cv_and_cover_letter_pdfs_are_copied_with_fixed_names(self):
         root = Path(self._tmp.name)
         home = root / "home"
-        desktop = home / "Desktop"
+        desktop = home / "Desktop" / "tailored"
         desktop.mkdir(parents=True)
         cv_pdf = root / "CV_Dawit_Berhan_specific.pdf"
         cv_pdf.write_bytes(b"cv")

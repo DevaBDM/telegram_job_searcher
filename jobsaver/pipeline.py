@@ -871,20 +871,20 @@ def move_to_desktop_tailored(changed: Sequence[str]) -> tuple[list[str], str]:
 
 
 def copy_job_pdfs_to_desktop(artifacts: Sequence[str]) -> tuple[list[str], str]:
-    """Copy one job's CV PDF and cover-letter PDF onto the Desktop itself.
+    """Copy one job's CV PDF and cover-letter PDF into ``Desktop/tailored``.
 
-    The files land directly on the Desktop (not in ``Desktop/tailored``) named
+    The files land in the ``tailored`` folder on the Desktop, named
     ``cv_dawit_berhan.pdf`` and ``cover_letter.pdf`` so they are ready to send.
     Only those two PDFs are copied; the originals stay in the vault. Returns
-    (copied_paths, desktop_dir).
+    (copied_paths, target_dir).
     """
-    desktop = Path.home() / "Desktop"
-    desktop.mkdir(parents=True, exist_ok=True)
+    target_dir = Path.home() / "Desktop" / "tailored"
+    target_dir.mkdir(parents=True, exist_ok=True)
     copied = _copy_tailored_pdfs(
-        artifacts, desktop,
+        artifacts, target_dir,
         cv_name="cv_dawit_berhan.pdf", letter_name="cover_letter.pdf",
     )
-    return copied, str(desktop)
+    return copied, str(target_dir)
 
 
 def _run(
