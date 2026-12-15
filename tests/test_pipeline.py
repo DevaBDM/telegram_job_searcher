@@ -850,25 +850,34 @@ class CopyToDesktopTests(TempWork):
         home = root / "home"
         desktop = home / "Desktop" / "tailored"
         desktop.mkdir(parents=True)
-        cv_pdf = root / "CV_Dawit_Berhan_specific.pdf"
+        # The agent names the PDFs after the job title: the CV has no "cv" in
+        # its name (it is the plain <Title>.pdf under pdf/specific) and the
+        # letter is <Title> (PDF letter).pdf.
+        specific = root / "pdf" / "specific"
+        specific.mkdir(parents=True)
+        cv_pdf = specific / "Junior Electrician - AZ PLC.pdf"
         cv_pdf.write_bytes(b"cv")
-        letter_pdf = root / "cover_letter_specific.pdf"
+        letter_pdf = specific / "Junior Electrician - AZ PLC (PDF letter).pdf"
         letter_pdf.write_bytes(b"letter")
         email_md = root / "cover_letter_email.md"
         email_md.write_text("mail", encoding="utf-8")
         cv_tex = root / "CV_specific.tex"
         cv_tex.write_text("tex", encoding="utf-8")
+        template_pdf = root / "pdf_template_common.pdf"
+        template_pdf.write_bytes(b"tpl")
         with patch.object(Path, "home", return_value=home):
             copied, target_dir = pipeline.copy_job_pdfs_to_desktop(
-                [str(cv_tex), str(email_md), str(letter_pdf), str(cv_pdf)]
+                [str(cv_tex), str(email_md), str(template_pdf), str(letter_pdf), str(cv_pdf)]
             )
         self.assertEqual(target_dir, str(desktop))
         names = {Path(item).name for item in copied}
         self.assertEqual(names, {"cv_dawit_berhan.pdf", "cover_letter.pdf"})
         self.assertEqual((desktop / "cv_dawit_berhan.pdf").read_bytes(), b"cv")
         self.assertEqual((desktop / "cover_letter.pdf").read_bytes(), b"letter")
-        # The email letter and the .tex are left behind, and originals stay put.
+        # The email letter, the .tex and templates are left behind, and the
+        # generated originals stay put.
         self.assertFalse((desktop / "cover_letter_email.md").exists())
+        self.assertFalse((desktop / "pdf_template_common.pdf").exists())
         self.assertTrue(cv_pdf.exists())
         self.assertTrue(letter_pdf.exists())
 

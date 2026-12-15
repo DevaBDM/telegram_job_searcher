@@ -840,10 +840,21 @@ def _copy_tailored_pdfs(
         if not source.is_file() or source.suffix.casefold() != ".pdf":
             continue
         name = source.name.casefold()
-        if "cv" in name or "curriculum" in name or "resume" in name:
-            dest = target_dir / cv_name
-        elif "cover" in name or "letter" in name:
+        if "template" in name:
+            continue
+        # The cover-letter PDF is the one marked "(PDF letter)" (or carrying
+        # "cover"); check it first so it is never mistaken for the CV.  The CV
+        # PDF is named after the job title (no "cv" in it) and lives under a
+        # "specific" folder, so fall back to that folder / cv-like names.
+        if "letter" in name or "cover" in name:
             dest = target_dir / letter_name
+        elif (
+            "cv" in name
+            or "curriculum" in name
+            or "resume" in name
+            or source.parent.name.casefold() == "specific"
+        ):
+            dest = target_dir / cv_name
         else:
             continue
         shutil.copy2(str(source), str(dest))
