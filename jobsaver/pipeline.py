@@ -822,6 +822,37 @@ def clean_artifacts_for_entry(entry: Mapping[str, Any]) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Move already-tailored outputs to Desktop/tailored
 # --------------------------------------------------------------------------- #
+def _copy_tailored_pdfs(
+    items: Sequence[str], target_dir: Path, *, cv_name: str, letter_name: str
+) -> list[str]:
+    """Copy the CV PDF and cover-letter PDF in ``items`` into ``target_dir``.
+
+    Only PDFs are considered (the email .md and the .tex sources are ignored),
+    renamed to ``cv_name`` / ``letter_name`` and replacing any existing file.
+    Returns the destination paths written, de-duplicated in order.
+    """
+    copied: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        source = Path(item).expanduser()
+        if not source.is_absolute():
+            source = VAULT_ROOT / source
+        if not source.is_file() or source.suffix.casefold() != ".pdf":
+            continue
+        name = source.name.casefold()
+        if "cv" in name or "curriculum" in name or "resume" in name:
+            dest = target_dir / cv_name
+        elif "cover" in name or "letter" in name:
+            dest = target_dir / letter_name
+        else:
+            continue
+        shutil.copy2(str(source), str(dest))
+        if str(dest) not in seen:
+            seen.add(str(dest))
+            copied.append(str(dest))
+    return copied
+
+
 def move_to_desktop_tailored(changed: Sequence[str]) -> tuple[list[str], str]:
     """Copy the CV PDF and cover-letter PDF from ``changed`` to Desktop/tailored.
 
@@ -832,31 +863,28 @@ def move_to_desktop_tailored(changed: Sequence[str]) -> tuple[list[str], str]:
     desktop = Path.home() / "Desktop"
     target_dir = desktop / "tailored"
     target_dir.mkdir(parents=True, exist_ok=True)
-
-    copied: list[str] = []
-    for item in changed:
-        source = Path(item).expanduser()
-        if not source.is_absolute():
-            source = VAULT_ROOT / source
-        if not source.is_file():
-            continue
-        suffix = source.suffix.casefold()
-        name = source.name.casefold()
-        if suffix != ".pdf":
-            continue
-        if "md" in name and suffix == ".md":
-            continue
-        is_cv = "cv" in name or "curriculum" in name or "resume" in name
-        is_letter = "cover" in name or "letter" in name
-        if is_cv:
-            dest = target_dir / "cv_dawit_berhan.pdf"
-        elif is_letter:
-            dest = target_dir / "cover_letter_dawit_berhan.pdf"
-        else:
-            continue
-        shutil.copy2(str(source), str(dest))
-        copied.append(str(dest))
+    copied = _copy_tailored_pdfs(
+        changed, target_dir,
+        cv_name="cv_dawit_berhan.pdf", letter_name="cover_letter_dawit_berhan.pdf",
+    )
     return copied, str(target_dir)
+
+
+def copy_job_pdfs_to_desktop(artifacts: Sequence[str]) -> tuple[list[str], str]:
+    """Copy one job's CV PDF and cover-letter PDF onto the Desktop itself.
+
+    The files land directly on the Desktop (not in ``Desktop/tailored``) named
+    ``cv_dawit_berhan.pdf`` and ``cover_letter.pdf`` so they are ready to send.
+    Only those two PDFs are copied; the originals stay in the vault. Returns
+    (copied_paths, desktop_dir).
+    """
+    desktop = Path.home() / "Desktop"
+    desktop.mkdir(parents=True, exist_ok=True)
+    copied = _copy_tailored_pdfs(
+        artifacts, desktop,
+        cv_name="cv_dawit_berhan.pdf", letter_name="cover_letter.pdf",
+    )
+    return copied, str(desktop)
 
 
 def _run(

@@ -607,6 +607,8 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('action="/job/42/clean-artifacts"', page)
         self.assertIn("Clean this job's files", page)
         self.assertIn("Only this job", page)
+        self.assertIn('action="/job/42/move-to-desktop"', page)
+        self.assertIn("Copy CV + cover letter to Desktop", page)
 
     def test_render_in_person_lists_the_tailored_documents(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -840,6 +842,43 @@ class GeneratedFileCleanupTests(TempWork):
         self.assertEqual(entry.get("artifacts"), [])
         self.assertIsNone(entry.get("posting"))
         self.assertIsNone(entry.get("note"))
+
+
+class CopyToDesktopTests(TempWork):
+    def test_only_cv_and_cover_letter_pdfs_are_copied_with_fixed_names(self):
+        root = Path(self._tmp.name)
+        home = root / "home"
+        desktop = home / "Desktop"
+        desktop.mkdir(parents=True)
+        cv_pdf = root / "CV_Dawit_Berhan_specific.pdf"
+        cv_pdf.write_bytes(b"cv")
+        letter_pdf = root / "cover_letter_specific.pdf"
+        letter_pdf.write_bytes(b"letter")
+        email_md = root / "cover_letter_email.md"
+        email_md.write_text("mail", encoding="utf-8")
+        cv_tex = root / "CV_specific.tex"
+        cv_tex.write_text("tex", encoding="utf-8")
+        with patch.object(Path, "home", return_value=home):
+            copied, target_dir = pipeline.copy_job_pdfs_to_desktop(
+                [str(cv_tex), str(email_md), str(letter_pdf), str(cv_pdf)]
+            )
+        self.assertEqual(target_dir, str(desktop))
+        names = {Path(item).name for item in copied}
+        self.assertEqual(names, {"cv_dawit_berhan.pdf", "cover_letter.pdf"})
+        self.assertEqual((desktop / "cv_dawit_berhan.pdf").read_bytes(), b"cv")
+        self.assertEqual((desktop / "cover_letter.pdf").read_bytes(), b"letter")
+        # The email letter and the .tex are left behind, and originals stay put.
+        self.assertFalse((desktop / "cover_letter_email.md").exists())
+        self.assertTrue(cv_pdf.exists())
+        self.assertTrue(letter_pdf.exists())
+
+    def test_missing_files_are_skipped(self):
+        root = Path(self._tmp.name)
+        home = root / "home"
+        (home / "Desktop").mkdir(parents=True)
+        with patch.object(Path, "home", return_value=home):
+            copied, _ = pipeline.copy_job_pdfs_to_desktop([str(root / "nope.pdf")])
+        self.assertEqual(copied, [])
 
 
 class DuplicateCheckTests(TempWork):

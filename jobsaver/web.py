@@ -1799,13 +1799,18 @@ def render_review(
         artifacts = (
             f'<div class="card"><strong>Last run produced</strong>'
             f'<ul>{items}</ul>'
+            f'<div class="row" style="margin-top:8px">'
             f'<form method="post" action="/job/{_e(_value(row, "id"))}/clean-artifacts"'
-            f' style="margin-top:8px"'
             f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
             f'{_hidden_filters(token, view, query, channel, deadline)}'
             f'<button class="danger" type="submit">Clean this job\'s files</button>'
-            f'<span class="sub"> Only this job. The header button clears every job.</span>'
-            f'</form></div>'
+            f'</form>'
+            f'<form method="post" action="/job/{_e(_value(row, "id"))}/move-to-desktop">'
+            f'{_hidden_filters(token, view, query, channel, deadline)}'
+            f'<button class="accent" type="submit">Copy CV + cover letter to Desktop</button>'
+            f'</form>'
+            f'<span class="sub">Only this job. The header button clears every job.</span>'
+            f'</div></div>'
         )
 
     posted = _day(_value(row, "message_date")) or "unknown"
@@ -2078,14 +2083,21 @@ def render_in_person(
             artifact_block = (
                 '<div class="artifact-block"><strong>Tailored documents</strong>'
                 f'<ul class="artifact-list">{items}</ul>'
+                '<div class="row" style="margin-top:8px">'
                 f'<form method="post" action="/job/{_e(row_id)}/clean-artifacts"'
-                f' style="margin-top:8px"'
                 f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
                 '<button class="danger" type="submit">Clean this job\'s files</button>'
-                '</form></div>'
+                '</form>'
+                f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">'
+                f'{_token_input(token)}'
+                '<input type="hidden" name="return_view" value="in_person">'
+                '<input type="hidden" name="view" value="in_person">'
+                '<button class="accent" type="submit">Copy CV + cover letter to Desktop</button>'
+                '</form>'
+                '</div></div>'
             )
         else:
             artifact_block = (
@@ -3340,6 +3352,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._open_saved_artifact(path, form, token)
             elif method == "POST" and path.startswith("/job/") and path.endswith("/clean-artifacts"):
                 self._clean_job_artifacts(path, form, token)
+            elif method == "POST" and path.startswith("/job/") and path.endswith("/move-to-desktop"):
+                self._move_job_artifacts_to_desktop(path, form, token)
             elif method == "GET" and path.startswith("/job/") and path.endswith("/text"):
                 self._post_text_status(path, token)
             elif method == "GET" and path.startswith("/job/"):
@@ -3565,6 +3579,32 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 "redirect": destination + "&" + urlencode({"msg": msg}),
             },
         )
+
+    def _move_job_artifacts_to_desktop(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Copy this job's CV PDF and cover-letter PDF to the Desktop.
+
+        Only those two PDFs are copied, onto the Desktop itself and renamed to
+        ``cv_dawit_berhan.pdf`` / ``cover_letter.pdf``.  The generated originals
+        stay in the vault (use the Clean button to remove them).
+        """
+        row_id = path[len("/job/") : -len("/move-to-desktop")]
+        row = self._row(row_id)
+        if row is None:
+            self._json(404, {"ok": False, "error": "That saved job is no longer available."})
+            return
+        entry = pipeline.entry_for(pipeline.state_key(row))
+        artifacts = _existing_artifacts(entry)
+        if not artifacts:
+            self._json(400, {"ok": False, "error": "This job has no generated files to copy."})
+            return
+        try:
+            copied, target_dir = pipeline.copy_job_pdfs_to_desktop(artifacts)
+        except Exception as exc:  # noqa: BLE001
+            self._json(500, {"ok": False, "error": f"Could not copy to the Desktop: {exc}"})
+            return
+        names = ", ".join(Path(item).name for item in copied)
+        msg = f"Copied to the Desktop: {names}." if copied else "No CV or cover-letter PDF was found for this job."
+        self._json(200, {"ok": True, "msg": msg, "copied": copied, "target_dir": target_dir})
 
     def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:
         try:
