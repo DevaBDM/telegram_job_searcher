@@ -435,6 +435,18 @@ class RunDefaultsTests(unittest.TestCase):
         self.assertTrue(run.gen_email_letter)
         self.assertTrue(run.gen_pdf_letter)
 
+    def test_snapshot_sends_only_the_log_tail_but_counts_every_line(self):
+        # A long tailoring run must not ship (and re-render) its whole log every
+        # poll, or the browser freezes while the agent keeps working.
+        run = web._Run("tailor", None)
+        for index in range(1200):
+            run.add(f"line {index}")
+        snapshot = run.snapshot()
+        self.assertEqual(snapshot["line_count"], 1200)
+        self.assertEqual(len(snapshot["lines"]), 800)
+        self.assertEqual(snapshot["lines"][0], "line 400")
+        self.assertEqual(snapshot["lines"][-1], "line 1199")
+
 
 class DeadlineFilterTests(unittest.TestCase):
     def setUp(self):

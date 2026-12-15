@@ -592,54 +592,73 @@ SCRIPT = r"""
       var runId = location.pathname.split("/").filter(Boolean).pop();
       var tokenParam = "";
       try { tokenParam = new URLSearchParams(location.search).get("t") || ""; } catch (err) {}
+      // The agent can run for many minutes on one slow model reply.  Refresh
+      // the log from the tail only, and always schedule the next poll even if
+      // one request fails or hangs, so the page can never silently freeze
+      // while the run is still going in the terminal.
+      var tailText = "";
+      var pollStopped = false;
+      var renderTail = function (snapshot) {
+        var tail = ((snapshot.lines || []).slice(-800)).join("\n");
+        if (tail && tail !== tailText) {
+          tailText = tail;
+          var stick = logBlock.scrollHeight - logBlock.clientHeight - logBlock.scrollTop < 80;
+          logBlock.textContent = tail;
+          if (stick) logBlock.scrollTop = logBlock.scrollHeight;
+        }
+        var heading = document.querySelector("h2");
+        if (heading && snapshot.seconds !== undefined) {
+          heading.textContent = "Running " + (snapshot.kind || "agent") + "… (" + Math.round(snapshot.seconds) + "s)";
+        }
+      };
       var pollRun = function () {
+        if (pollStopped) return;
         fetch("/run/" + runId + "?t=" + encodeURIComponent(tokenParam), {
           cache: "no-store",
           headers: {"Accept": "application/json"}
         })
           .then(function (response) {
             var ct = response.headers.get("content-type") || "";
-            if (ct.indexOf("application/json") >= 0) {
-              return response.json().then(function (snapshot) {
-                updateTailorStatus(snapshot);
-                var status = snapshot.status;
-                if (status === "running" || status === "queued") {
-                  // Append new log lines only (avoid redrawing everything).
-                  var lines = (snapshot.lines || []).join("\n");
-                  if (lines && lines !== logBlock.textContent) {
-                    logBlock.textContent = lines;
-                  }
-                  var heading = document.querySelector("h2");
-                  if (heading && snapshot.seconds !== undefined) {
-                    heading.textContent = "Running " + (snapshot.kind || "agent") + "… (" + Math.round(snapshot.seconds) + "s)";
-                  }
-                  window.setTimeout(pollRun, 2000);
-                } else if (status === "cancelled") {
-                  // Run was cancelled by the user.  Show the cancelled state
-                  // and stop polling without reloading.
-                  logBlock.textContent = (snapshot.lines || []).join("\n");
-                  var h = document.querySelector("h2");
-                  if (h) {
-                    h.textContent = "Cancelled — " + (snapshot.kind || "agent");
-                    h.style.color = "#ffb4b4";
-                  }
-                } else {
-                  // Run finished: swap in the final page (with artifacts) without a reload.
-                  logBlock.textContent = (snapshot.lines || []).join("\n");
-                  var h = document.querySelector("h2");
-                  if (h) {
-                    h.textContent = "Finished — " + (snapshot.kind || "agent");
-                    if (snapshot.ok) h.style.color = "#a6e3b8";
-                    else h.style.color = "#ffb4b4";
-                  }
-                  setTimeout(function () { navigateTo(location.href, window.scrollY, false); }, 500);
-                }
-              });
-            } else {
+            if (ct.indexOf("application/json") < 0) {
+              pollStopped = true;
               navigateTo(location.href, window.scrollY, false);
+              return null;
             }
+            return response.json().then(function (snapshot) {
+              updateTailorStatus(snapshot);
+              var status = snapshot.status;
+              if (status === "running" || status === "queued") {
+                renderTail(snapshot);
+              } else if (status === "cancelled") {
+                // Run was cancelled by the user.  Show the cancelled state
+                // and stop polling without reloading.
+                pollStopped = true;
+                renderTail(snapshot);
+                var h = document.querySelector("h2");
+                if (h) {
+                  h.textContent = "Cancelled — " + (snapshot.kind || "agent");
+                  h.style.color = "#ffb4b4";
+                }
+              } else {
+                // Run finished: swap in the final page (with artifacts) without a reload.
+                pollStopped = true;
+                renderTail(snapshot);
+                var h = document.querySelector("h2");
+                if (h) {
+                  h.textContent = "Finished — " + (snapshot.kind || "agent");
+                  if (snapshot.ok) h.style.color = "#a6e3b8";
+                  else h.style.color = "#ffb4b4";
+                }
+                setTimeout(function () { navigateTo(location.href, window.scrollY, false); }, 400);
+              }
+            });
           })
-          .catch(function () { window.setTimeout(pollRun, 3000); });
+          .catch(function () {
+            // Server busy or a hiccup: keep polling rather than freezing.
+          })
+          .then(function () {
+            if (!pollStopped) window.setTimeout(pollRun, 2000);
+          });
       };
       pollRun();
     }
@@ -2674,7 +2693,13 @@ class _Run:
                 "channel": self.channel,
                 "deadline": self.deadline,
                 "status": self.status,
-                "lines": list(self.lines),
+                # Only the tail is sent to the browser: a long tailoring run
+                # emits thousands of lines, and shipping (and re-rendering) all
+                # of them every two seconds froze the run page while the agent
+                # kept working in the terminal.  ``line_count`` still reports
+                # the full total so the page can show progress honestly.
+                "lines": list(self.lines[-800:]),
+                "line_count": len(self.lines),
                 "summary": self.summary,
                 "changed": list(self.changed),
                 "ok": self.ok,
