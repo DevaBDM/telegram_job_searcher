@@ -2604,6 +2604,11 @@ class _Run:
         self.posting: str = ""
         self.run_status: str = ""
         self.applied_date: str = ""
+        # Which tailored files this run should generate.  Defaults match a full
+        # run; _queue_agent_run records the checkboxes the user actually chose.
+        self.gen_email_letter: bool = True
+        self.gen_pdf_letter: bool = True
+        self.gen_cv: bool = True
         # Similar-post ids in the same group as this job; used to archive the
         # whole group when the job is marked applied.
         self.similar_ids: list[int] = []
@@ -3403,6 +3408,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             deadline=run.deadline,
             status=run.run_status,
             applied_date=run.applied_date,
+            letter_structure=str((run.task or {}).get("letter_structure") or ""),
             similar_ids=run.similar_ids,
             gen_email_letter=bool(run.gen_email_letter),
             gen_pdf_letter=bool(run.gen_pdf_letter),
@@ -4286,6 +4292,21 @@ class ReviewHandler(BaseHTTPRequestHandler):
         gen_email_letter = form.get("gen_email_letter") == "on"
         gen_pdf_letter = form.get("gen_pdf_letter") == "on"
         gen_cv = form.get("gen_cv") == "on"
+        if action == "letter":
+            # The legacy "letter" action is cover-letter only by definition.
+            gen_cv = False
+        if action in {"tailor", "letter"} and not (
+            gen_cv or gen_email_letter or gen_pdf_letter
+        ):
+            self._json(
+                400,
+                {
+                    "ok": False,
+                    "error": "Select at least one document to generate: Email cover letter, "
+                    "PDF cover letter, or CV.",
+                },
+            )
+            return
 
         self._launch(
             row,
@@ -4318,6 +4339,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
         gen_email_letter = form.get("gen_email_letter") == "on"
         gen_pdf_letter = form.get("gen_pdf_letter") == "on"
         gen_cv = form.get("gen_cv") == "on"
+        if action == "letter":
+            gen_cv = False
+        if action in {"tailor", "letter"} and not (
+            gen_cv or gen_email_letter or gen_pdf_letter
+        ):
+            self._json(
+                400,
+                {
+                    "ok": False,
+                    "error": "Select at least one document to generate: Email cover letter, "
+                    "PDF cover letter, or CV.",
+                },
+            )
+            return
         # Same as CLI p: not tied to the current saved row. Keep id only so
         # "back to the review" returns to the post you were looking at.
         run = _Run(action, form.get("id") or None)

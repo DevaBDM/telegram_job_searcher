@@ -428,5 +428,13 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(self.store.count_archived(), 0)
 
 
+class RunDefaultsTests(unittest.TestCase):
+    def test_run_defaults_to_generating_every_document(self):
+        run = web._Run("tailor", None)
+        self.assertTrue(run.gen_cv)
+        self.assertTrue(run.gen_email_letter)
+        self.assertTrue(run.gen_pdf_letter)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

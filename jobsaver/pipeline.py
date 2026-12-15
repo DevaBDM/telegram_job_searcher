@@ -1016,11 +1016,13 @@ def tailor(
     if letter_structure:
         command.extend(["--letter-structure", letter_structure])
     command.extend(extra)
+    wanted = [name for name, on in (("CV", gen_cv), ("email letter", gen_email_letter), ("PDF letter", gen_pdf_letter)) if on]
+    title = "agent_tailer — " + (" + ".join(wanted) if wanted else "nothing selected")
     code, seconds, changed, output = _run(
         "agent_tailer",
         command,
         TAILER_DIR,
-        title="agent_tailer — CV + cover letter" if gen_cv else "agent_tailer — cover letter only",
+        title=title,
         process_hook=process_hook,
     )
     return RunOutcome("agent_tailer", list(command), code, seconds, changed, output=output)

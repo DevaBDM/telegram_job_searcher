@@ -389,6 +389,26 @@ class AgentInvocationTests(TempWork):
         self.assertIn("--posting", outcome.command)
         self.assertEqual(outcome.command[-1], "--letter-only")
 
+    def test_tailor_passes_granular_generation_flags(self):
+        agent = self.stub("print('ok')\n")
+        with patch.multiple(
+            pipeline,
+            TAILER_DIR=agent,
+            python_executable=lambda: sys.executable,
+        ):
+            outcome = pipeline.tailor(
+                Path("posting.md"),
+                gen_cv=False,
+                gen_email_letter=True,
+                gen_pdf_letter=False,
+                letter_structure="body_only",
+            )
+        self.assertIn("--no-gen-cv", outcome.command)
+        self.assertNotIn("--no-gen-email-letter", outcome.command)
+        self.assertIn("--no-gen-pdf-letter", outcome.command)
+        self.assertIn("--letter-structure", outcome.command)
+        self.assertIn("body_only", outcome.command)
+
     def test_note_passes_cover_letter_and_today(self):
         agent = self.stub("print('note')\n")
         with patch.multiple(
