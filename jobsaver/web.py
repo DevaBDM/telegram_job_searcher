@@ -874,34 +874,69 @@ def _token_input(token: str) -> str:
     return f'<input type="hidden" name="t" value="{_e(token)}">'
 
 
+# The deadline filter accepts a real ISO date or this sentinel, which selects
+# the jobs whose deadline the parser could not find.  Keeping it in the same
+# ``deadline`` parameter means every existing link, form and shortcut keeps
+# working: only the matching rule changes.
+NO_DEADLINE = "unknown"
+_NO_DEADLINE_VALUES = {"unknown", "none", "no-deadline", "no deadline", "n/a", "na"}
+
+
+def _is_no_deadline(value: str) -> bool:
+    return (value or "").strip().casefold() in _NO_DEADLINE_VALUES
+
+
+def _no_deadline_query(query: str) -> bool:
+    value = " ".join((query or "").casefold().strip().split())
+    for prefix in ("deadline:", "deadline=", "deadline "):
+        if value.startswith(prefix):
+            value = value[len(prefix):].strip()
+            break
+    return value in _NO_DEADLINE_VALUES or value in {
+        "unknown deadline",
+        "no deadline",
+        "without deadline",
+    }
+
+
 def _filter_rows(rows: list[Any], *, query: str, channel: str, deadline: str = "") -> list[Any]:
     filtered = list(rows)
     if deadline:
-        try:
-            deadline = date.fromisoformat(deadline).isoformat()
-        except ValueError:
-            return []
-        filtered = [r for r in filtered if str(_value(r, "deadline", ""))[:10] == deadline]
+        if _is_no_deadline(deadline):
+            filtered = [
+                r for r in filtered if not str(_value(r, "deadline", "") or "").strip()
+            ]
+        else:
+            try:
+                deadline = date.fromisoformat(deadline).isoformat()
+            except ValueError:
+                return []
+            filtered = [r for r in filtered if str(_value(r, "deadline", ""))[:10] == deadline]
     if channel:
         filtered = [r for r in filtered if str(_value(r, "chat_title")) == channel]
     if query:
-        deadline_date = _deadline_search_date(query)
-        if deadline_date is not None:
+        if _no_deadline_query(query):
             filtered = [
-                r for r in filtered
-                if str(_value(r, "deadline", ""))[:10] == deadline_date.isoformat()
+                r for r in filtered if not str(_value(r, "deadline", "") or "").strip()
             ]
         else:
-            needle = query.casefold()
-            filtered = [
-                r
-                for r in filtered
-                if needle
-                in " ".join(
-                    str(_value(r, key))
-                    for key in ("chat_title", "matched", "deadline", "message_date", "link", "post_text")
-                ).casefold()
-            ]
+            deadline_date = _deadline_search_date(query)
+            if deadline_date is not None:
+                filtered = [
+                    r for r in filtered
+                    if str(_value(r, "deadline", ""))[:10] == deadline_date.isoformat()
+                ]
+            else:
+                needle = query.casefold()
+                filtered = [
+                    r
+                    for r in filtered
+                    if needle
+                    in " ".join(
+                        str(_value(r, key))
+                        for key in ("chat_title", "matched", "deadline", "message_date", "link", "post_text")
+                    ).casefold()
+                ]
     return filtered
 
 
@@ -1407,6 +1442,10 @@ def render_review(
     today_class = "btn active-filter" if deadline == today else "btn"
     tomorrow_class = "btn active-filter" if deadline == tomorrow else "btn"
     after_tomorrow_class = "btn active-filter" if deadline == after_tomorrow else "btn"
+    no_deadline_class = "btn active-filter" if _is_no_deadline(deadline) else "btn"
+    # <input type="date"> rejects the sentinel, so show an empty date box while
+    # the "No deadline" quick filter is active.
+    deadline_value = "" if _is_no_deadline(deadline) else deadline
     next_deadline_control = (
         f'<a class="btn" title="Show jobs due the day after {_e(deadline)}" '
         f'href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=next_deadline))}">'
@@ -1444,7 +1483,7 @@ def render_review(
       <input id="job-search" type="search" name="q" value="{_e(query)}" placeholder="Title, company, skill, or keyword">
     </label>
     <label class="filter-field" for="deadline-filter"><span>Deadline date</span>
-      <input id="deadline-filter" type="date" name="deadline" value="{_e(deadline)}">
+      <input id="deadline-filter" type="date" name="deadline" value="{_e(deadline_value)}">
     </label>
     <label class="filter-field" for="channel-filter"><span>Channel</span>
       <select id="channel-filter" name="channel">
@@ -1461,6 +1500,7 @@ def render_review(
         <a class="{today_class}" aria-current="{'date' if deadline == today else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today))}">Today</a>
         <a class="{tomorrow_class}" aria-current="{'date' if deadline == tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=tomorrow))}">Tomorrow</a>
         <a class="{after_tomorrow_class}" aria-current="{'date' if deadline == after_tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=after_tomorrow))}">After tomorrow</a>
+        <a class="{no_deadline_class}" aria-current="{'date' if _is_no_deadline(deadline) else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=NO_DEADLINE))}" title="Show jobs whose deadline is unknown">No deadline</a>
         {next_deadline_control}
       </div>
     </div>

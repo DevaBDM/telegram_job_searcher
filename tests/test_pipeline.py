@@ -570,6 +570,29 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('action="/clean-specific"', page)
         self.assertIn("Clean all specific folders", page)
 
+    def test_review_offers_a_no_deadline_quick_filter(self):
+        page = self._render_review_row()
+        self.assertIn("No deadline", page)
+        self.assertIn("deadline=unknown", page)
+
+    def test_no_deadline_filter_is_active_and_clears_the_date_box(self):
+        row = {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Acme", "link": "https://t.me/alpha/7",
+            "apply_mode": None, "_similar_ids": [42],
+        }
+        page = web.render_review(
+            row=row, token="test", view="active", query="", channel="",
+            deadline=web.NO_DEADLINE, today="2026-11-25",
+            index=1, total=1, upcoming=[], previous_id=None, jobs=[row], entry={},
+            posting="", telegram_text="", telegram_text_status="ready",
+            telegram_text_url="", auto_open=False, channels=[], total_saved=1,
+            total_archived=0, total_trashed=0, similar_count=0, in_person_count=0,
+        ).decode()
+        self.assertIn('title="Show jobs whose deadline is unknown"', page)
+        self.assertIn('id="deadline-filter" type="date" name="deadline" value=""', page)
+
     def test_review_shows_in_person_chip_and_toggle_when_marked(self):
         page = self._render_review_row(apply_mode="in_person")
         self.assertIn('<span class="chip warn">in person</span>', page)

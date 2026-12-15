@@ -436,5 +436,32 @@ class RunDefaultsTests(unittest.TestCase):
         self.assertTrue(run.gen_pdf_letter)
 
 
+class DeadlineFilterTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            {"id": 1, "deadline": "2026-11-20", "chat_title": "Alpha"},
+            {"id": 2, "deadline": None, "chat_title": "Beta"},
+            {"id": 3, "deadline": "", "chat_title": "Gamma"},
+        ]
+
+    def test_unknown_sentinel_keeps_only_missing_deadlines(self):
+        kept = web._filter_rows(self.rows, query="", channel="", deadline=web.NO_DEADLINE)
+        self.assertEqual([row["id"] for row in kept], [2, 3])
+
+    def test_unknown_sentinel_variants_are_accepted(self):
+        for value in ("none", "no-deadline", "no deadline", "n/a", "N/A"):
+            kept = web._filter_rows(self.rows, query="", channel="", deadline=value)
+            self.assertEqual([row["id"] for row in kept], [2, 3], value)
+
+    def test_searching_no_deadline_filters_to_missing_deadlines(self):
+        for query in ("no deadline", "deadline:unknown", "deadline none", "unknown deadline"):
+            kept = web._filter_rows(self.rows, query=query, channel="", deadline="")
+            self.assertEqual([row["id"] for row in kept], [2, 3], query)
+
+    def test_a_real_date_still_filters_normally(self):
+        kept = web._filter_rows(self.rows, query="", channel="", deadline="2026-11-20")
+        self.assertEqual([row["id"] for row in kept], [1])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
