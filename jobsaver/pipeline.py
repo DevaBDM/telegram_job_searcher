@@ -822,41 +822,63 @@ def clean_artifacts_for_entry(entry: Mapping[str, Any]) -> list[str]:
 # --------------------------------------------------------------------------- #
 # Move already-tailored outputs to Desktop/tailored
 # --------------------------------------------------------------------------- #
+def _resolve_artifact(item: str) -> Path:
+    source = Path(item).expanduser()
+    if not source.is_absolute():
+        source = VAULT_ROOT / source
+    return source
+
+
 def _copy_tailored_pdfs(
     items: Sequence[str], target_dir: Path, *, cv_name: str, letter_name: str
 ) -> list[str]:
     """Copy the CV PDF and cover-letter PDF in ``items`` into ``target_dir``.
 
-    Only PDFs are considered (the email .md and the .tex sources are ignored),
-    renamed to ``cv_name`` / ``letter_name`` and replacing any existing file.
-    Returns the destination paths written, de-duplicated in order.
+    The agent names the PDFs after the job title (``<Title>.pdf`` for the CV,
+    ``<Title> (PDF letter).pdf`` for the letter), so the filename alone cannot
+    tell them apart reliably — a title like "Newsletter Editor" would defeat a
+    name check.  Instead each PDF is matched by name-stem to its source .tex:
+    a source under a ``CV`` folder makes its PDF the CV, one under
+    ``CoverLetters`` makes its PDF the letter.  The name/folder heuristic is
+    kept only as a fallback for a PDF passed in without its source.  Only PDFs
+    are copied (the email .md and .tex sources are ignored), renamed to
+    ``cv_name`` / ``letter_name``.  Returns destinations written, de-duplicated.
     """
+    resolved = [_resolve_artifact(item) for item in items]
+
+    # stem -> "cv" | "letter", from the .tex sources in the list.
+    stem_kind: dict[str, str] = {}
+    for source in resolved:
+        if source.suffix.casefold() != ".tex":
+            continue
+        folders = {part.casefold() for part in source.parts}
+        if "coverletters" in folders:
+            stem_kind[source.stem.casefold()] = "letter"
+        elif "cv" in folders:
+            stem_kind[source.stem.casefold()] = "cv"
+
     copied: list[str] = []
     seen: set[str] = set()
-    for item in items:
-        source = Path(item).expanduser()
-        if not source.is_absolute():
-            source = VAULT_ROOT / source
+    for source in resolved:
         if not source.is_file() or source.suffix.casefold() != ".pdf":
             continue
-        name = source.name.casefold()
-        if "template" in name:
-            continue
-        # The cover-letter PDF is the one marked "(PDF letter)" (or carrying
-        # "cover"); check it first so it is never mistaken for the CV.  The CV
-        # PDF is named after the job title (no "cv" in it) and lives under a
-        # "specific" folder, so fall back to that folder / cv-like names.
-        if "letter" in name or "cover" in name:
-            dest = target_dir / letter_name
-        elif (
-            "cv" in name
-            or "curriculum" in name
-            or "resume" in name
-            or source.parent.name.casefold() == "specific"
-        ):
-            dest = target_dir / cv_name
-        else:
-            continue
+        kind = stem_kind.get(source.stem.casefold())
+        if kind is None:
+            name = source.name.casefold()
+            if "template" in name:
+                continue
+            if "letter" in name or "cover" in name:
+                kind = "letter"
+            elif (
+                "cv" in name
+                or "curriculum" in name
+                or "resume" in name
+                or source.parent.name.casefold() == "specific"
+            ):
+                kind = "cv"
+            else:
+                continue
+        dest = target_dir / (cv_name if kind == "cv" else letter_name)
         shutil.copy2(str(source), str(dest))
         if str(dest) not in seen:
             seen.add(str(dest))

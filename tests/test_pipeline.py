@@ -889,6 +889,40 @@ class CopyToDesktopTests(TempWork):
             copied, _ = pipeline.copy_job_pdfs_to_desktop([str(root / "nope.pdf")])
         self.assertEqual(copied, [])
 
+    def test_pdf_kind_comes_from_its_source_folder_not_the_title(self):
+        # "Newsletter" contains "letter", so a name heuristic would call the CV
+        # PDF a cover letter.  Matching each PDF to its .tex source (CV/ for
+        # the CV, CoverLetters/ for the letter) keeps them straight.
+        root = Path(self._tmp.name)
+        home = root / "home"
+        desktop = home / "Desktop" / "tailored"
+        desktop.mkdir(parents=True)
+        cv_tex = root / "documents" / "CV" / "specific" / "Newsletter Editor - Acme.tex"
+        letter_tex = (
+            root / "documents" / "CoverLetters" / "specific"
+            / "Newsletter Editor - Acme (PDF letter).tex"
+        )
+        cv_pdf = root / "documents" / "pdf" / "specific" / "Newsletter Editor - Acme.pdf"
+        letter_pdf = (
+            root / "documents" / "pdf" / "specific" / "Newsletter Editor - Acme (PDF letter).pdf"
+        )
+        for path, data in (
+            (cv_tex, "cv tex"), (letter_tex, "letter tex"),
+            (cv_pdf, "CVPDF"), (letter_pdf, "LETTERPDF"),
+        ):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data.encode("utf-8"))
+        with patch.object(Path, "home", return_value=home):
+            copied, _ = pipeline.copy_job_pdfs_to_desktop(
+                [str(letter_tex), str(cv_pdf), str(letter_pdf), str(cv_tex)]
+            )
+        self.assertEqual(
+            {Path(item).name for item in copied},
+            {"cv_dawit_berhan.pdf", "cover_letter.pdf"},
+        )
+        self.assertEqual((desktop / "cv_dawit_berhan.pdf").read_bytes(), b"CVPDF")
+        self.assertEqual((desktop / "cover_letter.pdf").read_bytes(), b"LETTERPDF")
+
 
 class DuplicateCheckTests(TempWork):
     """The bridge asks agent_jobnote about existing notes; it never re-implements it."""
