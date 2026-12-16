@@ -1371,7 +1371,7 @@ def _posting_text(row: Mapping[str, Any], entry: Mapping[str, Any], last: str) -
     return ""
 
 
-def _hidden_filters(token: str, view: str, query: str, channel: str, deadline: str = "") -> str:
+def _filter_inputs(view: str, query: str, channel: str, deadline: str = "") -> str:
     extra = ""
     if query:
         extra += f'<input type="hidden" name="q" value="{_e(query)}">'
@@ -1380,10 +1380,13 @@ def _hidden_filters(token: str, view: str, query: str, channel: str, deadline: s
     if deadline:
         extra += f'<input type="hidden" name="filter_deadline" value="{_e(deadline)}">'
     return (
-        f"{_token_input(token)}"
         f'<input type="hidden" name="view" value="{_e(view)}">'
         f"{extra}"
     )
+
+
+def _hidden_filters(token: str, view: str, query: str, channel: str, deadline: str = "") -> str:
+    return f"{_token_input(token)}{_filter_inputs(view, query, channel, deadline)}"
 
 
 def _action_form(
@@ -1792,9 +1795,16 @@ def render_review(
     artifacts = ""
     existing_artifacts = _existing_artifacts(entry)
     if existing_artifacts:
-        job_page = f"/job/{_e(_value(row, 'id'))}?t={quote(token)}"
+        job_page = _review_query(
+            token, view=view, query=query, channel=channel, deadline=deadline,
+            row_id=_value(row, "id"),
+        )
         items = _artifact_action_items(
-            existing_artifacts, token, f"/job/{_e(_value(row, 'id'))}/open-artifact", referer=job_page
+            existing_artifacts,
+            token,
+            f"/job/{_e(_value(row, 'id'))}/open-artifact",
+            referer=job_page,
+            filters=_filter_inputs(view, query, channel, deadline),
         )
         artifacts = (
             f'<div class="card"><strong>Last run produced</strong>'
@@ -2079,6 +2089,10 @@ def render_in_person(
                 token,
                 f"/job/{_e(row_id)}/open-artifact",
                 referer=_in_person_query(token),
+                filters=(
+                    '<input type="hidden" name="return_view" value="in_person">'
+                    '<input type="hidden" name="view" value="in_person">'
+                ),
             )
             artifact_block = (
                 '<div class="artifact-block"><strong>Tailored documents</strong>'
@@ -2485,7 +2499,7 @@ def render_run(
         if row_id and run.get("kind") in {"tailor", "letter"}:
             open_job_btn = (
                 f'<p style="margin:10px 0">'
-                f'<a class="btn primary" href="{_e(_job_query(token, int(row_id), view))}">'
+                f'<a class="btn primary" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id))}">'
                 f'Open this job — apply using the generated files'
                 f'</a>'
                 f'</p>'
@@ -2626,14 +2640,16 @@ def _parse_similar_ids(raw: str) -> list[int]:
     return ids
 
 
-def _artifact_action_items(paths: list[str], token: str, endpoint: str, referer: str = "") -> str:
+def _artifact_action_items(
+    paths: list[str], token: str, endpoint: str, referer: str = "", filters: str = ""
+) -> str:
     return "".join(
         f'<li class="artifact-item" data-path="{_e(item)}"><code>{_e(item)}</code><div class="artifact-actions">'
-        f'<form method="post" action="{endpoint}">{_token_input(token)}'
+        f'<form method="post" action="{endpoint}">{_token_input(token)}{filters}'
         f'<input type="hidden" name="path" value="{_e(item)}">'
         '<input type="hidden" name="action" value="file">'
         f'<button type="submit">{_artifact_open_label(str(item))}</button></form>'
-        f'<form method="post" action="{endpoint}">{_token_input(token)}'
+        f'<form method="post" action="{endpoint}">{_token_input(token)}{filters}'
         f'<input type="hidden" name="path" value="{_e(item)}">'
         '<input type="hidden" name="action" value="folder">'
         '<button type="submit">Open folder</button></form>'
@@ -4105,7 +4121,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._error_page(404, "That saved post no longer exists.", token)
             return
-        view = "trash" if _value(row, "deleted_at", None) else ("archive" if _value(row, "archived_at", None) else "active")
+        requested_view = params.get("view", "")
+        if requested_view in {"active", "archive", "trash", "focus", "similar"}:
+            view = requested_view
+        else:
+            view = "trash" if _value(row, "deleted_at", None) else ("archive" if _value(row, "archived_at", None) else "active")
         self._review_page(
             token,
             view=view,
@@ -4586,7 +4606,21 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         if not self._launch_artifact(target, action, token):
             return
-        self._json(200, {"ok": True, "msg": "Opened file.", "redirect": f"/job/{quote(row_id)}?t={quote(token)}"})
+        view = form.get("view", "")
+        if form.get("return_view") == "in_person":
+            destination = _in_person_query(token)
+        elif view in {"active", "archive", "trash", "focus", "similar"}:
+            destination = _review_query(
+                token,
+                view=view,
+                query=form.get("q", ""),
+                channel=form.get("channel", ""),
+                deadline=form.get("filter_deadline", ""),
+                row_id=int(row["id"]),
+            )
+        else:
+            destination = f"/job/{quote(row_id)}?t={quote(token)}"
+        self._json(200, {"ok": True, "msg": "Opened file.", "redirect": destination})
 
     def _resolve_artifact_path(self, relative: str, token: str) -> Path | None:
         candidate = Path(relative).expanduser()

@@ -1291,5 +1291,66 @@ I am applying for the Product Data Assistant role at Urael. I have hands-on expe
         self.assertEqual(organization, "Urael")
 
 
+class ArtifactFilterPreservationTests(TempWork):
+    def test_artifact_buttons_carry_the_active_filters(self):
+        filters = web._filter_inputs("active", "data", "Alpha", "2026-11-20")
+        html = web._artifact_action_items(
+            ["15 - Career & Portfolio/documents/CV/specific/x.pdf"],
+            "tok",
+            "/job/5/open-artifact",
+            filters=filters,
+        )
+        self.assertEqual(html.count('name="view" value="active"'), 2)
+        self.assertEqual(html.count('name="q" value="data"'), 2)
+        self.assertEqual(html.count('name="channel" value="Alpha"'), 2)
+        self.assertEqual(html.count('name="filter_deadline" value="2026-11-20"'), 2)
+
+    def test_open_artifact_redirect_keeps_the_filters(self):
+        root = Path(self._tmp.name)
+        artifact = root / "letter.pdf"
+        artifact.write_bytes(b"x")
+        row = {"id": 5, "chat_id": -1, "message_id": 2}
+
+        class FakeHandler:
+            def _row(self, row_id):
+                return row if str(row_id) == "5" else None
+
+            def _json(self, code, payload):
+                self.code, self.payload = code, payload
+
+            def _resolve_artifact_path(self, relative, token):
+                return artifact
+
+            def _launch_artifact(self, target, action, token):
+                return True
+
+        fake = FakeHandler()
+        with patch.object(
+            pipeline, "entry_for", return_value={"artifacts": ["letter.pdf"]}
+        ):
+            web.ReviewHandler._open_saved_artifact(
+                fake,
+                "/job/5/open-artifact",
+                {
+                    "path": "letter.pdf",
+                    "action": "file",
+                    "view": "active",
+                    "q": "data",
+                    "channel": "Alpha",
+                    "filter_deadline": "2026-11-20",
+                },
+                "tok",
+            )
+        self.assertEqual(fake.code, 200)
+        self.assertTrue(fake.payload["ok"])
+        redirect = fake.payload["redirect"]
+        self.assertTrue(redirect.startswith("/?"), redirect)
+        self.assertIn("view=active", redirect)
+        self.assertIn("q=data", redirect)
+        self.assertIn("channel=Alpha", redirect)
+        self.assertIn("deadline=2026-11-20", redirect)
+        self.assertIn("id=5", redirect)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
