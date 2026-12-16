@@ -1526,5 +1526,207 @@ class ActionNavigateNextTests(unittest.TestCase):
             self.assertEqual(self._redirect_id(redirect), int(second["id"]))
 
 
+class TrashSimilarUndoTests(TempWork):
+    """Pressing t (Trash all similar) must be undoable as one group."""
+
+    POST_TEXT = (
+        "Senior Python Developer at Acme Corp. Requirements: Python, FastAPI and "
+        "PostgreSQL. Apply with your CV before the deadline."
+    )
+
+    class FakeHandler:
+        _queue = web.ReviewHandler._queue
+        _view_ids = web.ReviewHandler._view_ids
+        _neighbor_from_ids = staticmethod(web.ReviewHandler._neighbor_from_ids)
+        _stay_or_next = web.ReviewHandler._stay_or_next
+
+        def __init__(self, database):
+            self.database = database
+
+        def _row(self, row_id):
+            with Store(self.database) as store:
+                try:
+                    return store.get_retained(int(row_id))
+                except ValueError:
+                    return None
+
+        def _store(self):
+            return Store(self.database)
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+        def _error_page(self, code, message, token):
+            self.code, self.payload = code, {"error": message}
+
+    def _seed_group(self, tmp, count=3):
+        database = Path(tmp) / "jobs.sqlite3"
+        with Store(database) as store:
+            for index in range(1, count + 1):
+                store.record_saved(
+                    chat_id=-1, chat_title="Alpha", message_id=index,
+                    message_date=None, matched=[], mode="copy", link=None,
+                )
+                store.record_scan_audit(
+                    chat_id=-1, chat_title="Alpha", message_id=index,
+                    message_date=None, text=self.POST_TEXT, link=None,
+                    decision="INCLUDE", reason="test", matched_rules=[],
+                )
+            rows = [dict(row) for row in store.review_jobs()]
+        return database, rows
+
+    @staticmethod
+    def _query_value(redirect, key):
+        from urllib.parse import parse_qs, urlparse
+
+        values = parse_qs(urlparse(redirect).query).get(key)
+        return values[0] if values else ""
+
+    def test_parse_undo_ids_accepts_a_single_id_or_a_group_list(self):
+        self.assertEqual(web._parse_undo_ids("7"), [7])
+        self.assertEqual(web._parse_undo_ids("3,1,2,2"), [3, 1, 2])
+        self.assertEqual(web._parse_undo_ids(""), [])
+        self.assertEqual(web._parse_undo_ids("x,,0,-2"), [])
+
+    def test_trash_all_similar_offers_an_undo_for_the_whole_group(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed_group(tmp, 3)
+            first = rows[0]
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {"view": "active", "q": "", "channel": "", "filter_deadline": "", "action": "trash_similar"},
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                self.assertEqual(store.count_trashed(), 3)
+                self.assertEqual(store.count_saved(), 0)
+            undo = self._query_value(fake.payload["redirect"], "undo")
+            self.assertEqual(
+                sorted(int(part) for part in undo.split(",")),
+                sorted(int(row["id"]) for row in rows),
+            )
+
+    def test_undo_of_a_group_trash_restores_every_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed_group(tmp, 3)
+            first = rows[0]
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {"view": "active", "q": "", "channel": "", "filter_deadline": "", "action": "trash_similar"},
+                "tok",
+            )
+            undo = self._query_value(fake.payload["redirect"], "undo")
+            undo_ids = [int(part) for part in undo.split(",")]
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{undo_ids[0]}/action",
+                {
+                    "view": "active", "q": "", "channel": "", "filter_deadline": "",
+                    "action": "undo_trash", "undo_ids": undo,
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                self.assertEqual(store.count_trashed(), 0)
+                self.assertEqual(store.count_saved(), 3)
+                restored_ids = sorted(int(row["id"]) for row in store.review_jobs())
+            self.assertEqual(restored_ids, sorted(int(row["id"]) for row in rows))
+
+    def test_undo_of_a_single_trash_still_restores_one_post(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed_group(tmp, 2)
+            first = rows[0]
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {"view": "active", "q": "", "channel": "", "filter_deadline": "", "action": "delete"},
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            undo = self._query_value(fake.payload["redirect"], "undo")
+            self.assertEqual(undo, str(first["id"]))
+            with Store(database) as store:
+                self.assertEqual(store.count_trashed(), 1)
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {"view": "active", "q": "", "channel": "", "filter_deadline": "", "action": "undo_trash"},
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                self.assertEqual(store.count_trashed(), 0)
+                self.assertEqual(store.count_saved(), 2)
+
+    def test_render_review_undoes_a_group_in_one_button(self):
+        page = web.render_review(
+            None,
+            token="tok",
+            view="active",
+            query="",
+            channel="",
+            deadline="",
+            today="2026-12-01",
+            index=0,
+            total=0,
+            upcoming=[],
+            previous_id=None,
+            jobs=[],
+            entry={},
+            posting="",
+            telegram_text="",
+            telegram_text_status="done",
+            telegram_text_url="",
+            auto_open=False,
+            channels=[],
+            total_saved=0,
+            total_archived=0,
+            total_trashed=0,
+            undo_id="4,5,6",
+        ).decode("utf-8")
+        self.assertIn("Undo trash of 3 posts (u)", page)
+        self.assertIn('name="undo_ids" value="4,5,6"', page)
+        self.assertIn('action="/job/4/action"', page)
+
+    def test_render_review_single_undo_button_is_unchanged(self):
+        page = web.render_review(
+            None,
+            token="tok",
+            view="active",
+            query="",
+            channel="",
+            deadline="",
+            today="2026-12-01",
+            index=0,
+            total=0,
+            upcoming=[],
+            previous_id=None,
+            jobs=[],
+            entry={},
+            posting="",
+            telegram_text="",
+            telegram_text_status="done",
+            telegram_text_url="",
+            auto_open=False,
+            channels=[],
+            total_saved=0,
+            total_archived=0,
+            total_trashed=0,
+            undo_id="7",
+        ).decode("utf-8")
+        self.assertIn("Undo trash (u)", page)
+        self.assertNotIn('name="undo_ids"', page)
+        self.assertIn('action="/job/7/action"', page)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

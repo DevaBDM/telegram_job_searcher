@@ -1471,6 +1471,15 @@ def _hidden_filters(token: str, view: str, query: str, channel: str, deadline: s
     return f"{_token_input(token)}{_filter_inputs(view, query, channel, deadline)}"
 
 
+def _parse_undo_ids(raw: str) -> list[int]:
+    """Ids carried by ``?undo=`` (one id, or a comma list for a group trash)."""
+    ids: list[int] = []
+    for part in str(raw or "").replace(",", " ").split():
+        if part.isdigit() and int(part) > 0 and int(part) not in ids:
+            ids.append(int(part))
+    return ids
+
+
 def _action_form(
     row_id: Any,
     token: str,
@@ -1484,6 +1493,7 @@ def _action_form(
     button_id: str,
     kind: str = "",
     confirm: str = "",
+    hidden: str = "",
 ) -> str:
     classes = kind.split()
     form_classes = [name for name in classes if name.endswith("-actions")]
@@ -1494,6 +1504,7 @@ def _action_form(
     return f"""
 <form method="post" action="/job/{_e(row_id)}/action"{form_attrs}{onsubmit}>
   {_hidden_filters(token, view, query, channel, deadline)}
+  {hidden}
   <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
 </form>"""
 
@@ -1570,12 +1581,20 @@ def render_review(
         similar_count=similar_count,
         in_person_count=in_person_count,
     )
+    undo_ids = _parse_undo_ids(undo_id)
+    undo_hidden = (
+        f'<input type="hidden" name="undo_ids" value="{_e(",".join(str(item) for item in undo_ids))}">'
+        if len(undo_ids) > 1 else ""
+    )
     undo_control = (
         _action_form(
-            int(undo_id), token, "active", query, channel, deadline,
-            action="undo_trash", label="Undo trash (u)", button_id="act-undo",
+            undo_ids[0], token, view, query, channel, deadline,
+            action="undo_trash",
+            label="Undo trash (u)" if len(undo_ids) == 1 else f"Undo trash of {len(undo_ids)} posts (u)",
+            button_id="act-undo",
+            hidden=undo_hidden,
         )
-        if undo_id.isdigit() else ""
+        if undo_ids else ""
     )
     search = f"""
 <section class="filter-panel" aria-label="Job filters">
@@ -3961,7 +3980,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             wanted_id=params.get("id", ""),
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
-            undo_id=params.get("undo", "") if params.get("undo", "").isdigit() else "",
+            undo_id=params.get("undo", "") if _parse_undo_ids(params.get("undo", "")) else "",
             paused=params.get("done") == "1",
         )
 
@@ -4379,13 +4398,34 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
         if action == "undo_trash":
+            # A single trash carries just this row id; "Trash all similar"
+            # (t) sends the whole group in undo_ids so one undo brings all
+            # of them back.
+            undo_ids = _parse_undo_ids(form.get("undo_ids", "")) or [current_id]
+            targets = []
+            seen_ids: set[int] = set()
+            for item_id in undo_ids:
+                target = row if item_id == current_id else self._row(str(item_id))
+                if target is None or item_id in seen_ids:
+                    continue
+                seen_ids.add(item_id)
+                targets.append(target)
+            restored_rows = []
             with self._store() as store:
-                restored = store.restore_deleted(row["chat_id"], row["message_id"])
-            if not restored:
+                for target in targets:
+                    if store.restore_deleted(target["chat_id"], target["message_id"]):
+                        restored_rows.append(target)
+            if not restored_rows:
                 self._json(409, {"ok": False, "error": "This job is no longer in Trash."})
                 return
-            restore_view = "focus" if row["focus_at"] and not row["archived_at"] else ("archive" if row["archived_at"] else "active")
-            self._json(200, {"ok": True, "msg": "Trash undone. Job restored.", "redirect": _review_query(token, view=restore_view, query=form.get("q", ""), channel=form.get("channel", ""), deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": "Trash undone. Job restored."})})
+            msg = (
+                "Trash undone. Job restored."
+                if len(restored_rows) == 1
+                else f"Trash undone. {len(restored_rows)} posts restored."
+            )
+            first = restored_rows[0]
+            restore_view = "focus" if first["focus_at"] and not first["archived_at"] else ("archive" if first["archived_at"] else "active")
+            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=restore_view, query=form.get("q", ""), channel=form.get("channel", ""), deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": msg})})
             return
         rows, _saved, _archived, _trashed, _similar = self._queue(
             view, query, channel, deadline, selected_id=str(current_id)
@@ -4406,10 +4446,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             if action == "trash_similar":
                 changed = 0
                 cleaned = 0
+                trashed_ids: list[int] = []
                 for item in group_rows:
                     if store.delete_saved(item["chat_id"], item["message_id"]):
                         changed += 1
+                        trashed_ids.append(int(item["id"]))
                         cleaned += len(_clean_job_generated_files(item))
+                if trashed_ids:
+                    # One undo must bring the whole group back.
+                    undo_id = ",".join(str(item_id) for item_id in trashed_ids)
                 message = f"Moved {changed} similar post(s) to Trash."
                 if cleaned:
                     message += f" Removed {cleaned} generated file(s)."
