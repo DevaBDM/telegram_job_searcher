@@ -3763,6 +3763,51 @@ class ReviewHandler(BaseHTTPRequestHandler):
                         return row, index
         return rows[0], 1
 
+    def _view_ids(
+        self, view: str, query: str, channel: str, deadline: str = "", selected_id: str = ""
+    ) -> list[int]:
+        """Ids in the given view/filter, in queue order."""
+        rows, *_ = self._queue(view, query, channel, deadline, selected_id=selected_id)
+        return [int(_value(item, "id", 0)) for item in rows]
+
+    @staticmethod
+    def _neighbor_from_ids(
+        current_id: int, before_ids: list[int], after_ids: list[int]
+    ) -> Optional[int]:
+        """Closest post from ``before_ids`` still present in ``after_ids``.
+
+        Prefers the next post, then the previous one, so a card that leaves the
+        view sends the reader forward instead of jumping back to the first row.
+        """
+        if not after_ids:
+            return None
+        try:
+            position = before_ids.index(current_id)
+        except ValueError:
+            return after_ids[0]
+        for offset in range(1, len(before_ids) + 1):
+            for index in (position + offset, position - offset):
+                if 0 <= index < len(before_ids) and before_ids[index] in after_ids:
+                    return before_ids[index]
+        return after_ids[0]
+
+    def _stay_or_next(
+        self,
+        view: str,
+        query: str,
+        channel: str,
+        deadline: str,
+        current_id: int,
+        before_ids: list[int],
+    ) -> Optional[int]:
+        """Current post if it still matches the view, otherwise its neighbor."""
+        after_ids = self._view_ids(
+            view, query, channel, deadline, selected_id=str(current_id)
+        )
+        if current_id in after_ids:
+            return current_id
+        return self._neighbor_from_ids(current_id, before_ids, after_ids)
+
     def _review_page(
         self,
         token: str,
@@ -4225,12 +4270,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._json(400, {"ok": False, "error": "Enter a valid deadline date."})
                     return
+            before_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id)
+            )
             with self._store() as store:
                 store.update_deadline(
                     row["chat_id"], row["message_id"], raw_deadline or None
                 )
+            target = self._stay_or_next(
+                view, query, channel, deadline, current_id, before_ids
+            )
             destination = _review_query(
-                token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id
+                token, view=view, query=query, channel=channel, deadline=deadline, row_id=target
             )
             self._json(200, {"ok": True, "msg": "Deadline updated.", "redirect": destination + "&" + urlencode({"msg": "Deadline updated. The review order is refreshed."})})
             return
@@ -4242,18 +4293,29 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._json(400, {"ok": False, "error": "Enter a valid reminder date."})
                     return
+            before_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id)
+            )
             with self._store() as store:
                 store.set_focus_reminder(row["chat_id"], row["message_id"], raw_reminder or None)
+            target = self._stay_or_next(
+                view, query, channel, deadline, current_id, before_ids
+            )
             msg = "Reminder updated." if raw_reminder else "Reminder cleared."
-            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": msg})})
+            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=target) + "&" + urlencode({"msg": msg})})
             return
         if action == "toggle_focus":
             currently_focused = bool(row["focus_at"])
+            before_ids = (
+                self._view_ids(view, query, channel, deadline, selected_id=str(current_id))
+                if view == "focus" and currently_focused else []
+            )
             with self._store() as store:
                 store.set_focus(row["chat_id"], row["message_id"], not currently_focused)
-                remaining = store.focus_jobs() if view == "focus" and currently_focused else []
             if view == "focus" and currently_focused:
-                target = int(remaining[0]["id"]) if remaining else None
+                target = self._stay_or_next(
+                    "focus", query, channel, deadline, current_id, before_ids
+                )
                 destination = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline, row_id=target)
             else:
                 destination = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id)
@@ -4262,6 +4324,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         if action in {"set_in_person", "set_online"}:
             mode = "in_person" if action == "set_in_person" else "online"
+            before_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id)
+            )
             with self._store() as store:
                 store.set_apply_mode(row["chat_id"], row["message_id"], mode)
             msg = (
@@ -4272,9 +4337,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             if form.get("return_view") == "in_person":
                 destination = _in_person_query(token)
             else:
+                # In-person jobs leave the active review, so go to the next
+                # card instead of falling back to the first one.
+                target = self._stay_or_next(
+                    view, query, channel, deadline, current_id, before_ids
+                )
                 destination = _review_query(
                     token, view=view, query=query, channel=channel,
-                    deadline=deadline, row_id=current_id,
+                    deadline=deadline, row_id=target,
                 )
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
@@ -4290,6 +4360,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         rows, _saved, _archived, _trashed, _similar = self._queue(
             view, query, channel, deadline, selected_id=str(current_id)
         )
+        before_ids = [int(_value(item, "id", 0)) for item in rows]
         following = _next_id(rows, current_id)
         selected_review_row = next(
             (item for item in rows if int(_value(item, "id", 0)) == current_id), row
@@ -4356,6 +4427,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
             else:
                 self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
                 return
+
+        # A multi-post action can remove the next post as well (it was part of
+        # the same similar group).  Resolve to whatever is still in the view so
+        # the reader does not fall back to the first card.
+        if action in {"trash_similar", "archive_similar", "restore_similar"}:
+            after_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id)
+            )
+            if following is None or following not in after_ids:
+                following = self._neighbor_from_ids(current_id, before_ids, after_ids)
 
         # Build the destination URL for the client to navigate to.
         if following is None:

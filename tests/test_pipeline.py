@@ -1368,5 +1368,144 @@ class ScrollRestoreTests(unittest.TestCase):
         self.assertIn("window.scrollBy(0, grew)", script)
 
 
+class ActionNavigateNextTests(unittest.TestCase):
+    """Actions that remove a job from the current view advance to the next one."""
+
+    class FakeHandler:
+        _queue = web.ReviewHandler._queue
+        _view_ids = web.ReviewHandler._view_ids
+        _neighbor_from_ids = staticmethod(web.ReviewHandler._neighbor_from_ids)
+        _stay_or_next = web.ReviewHandler._stay_or_next
+
+        def __init__(self, database, rows):
+            self.database = database
+            self.rows = rows
+
+        def _row(self, row_id):
+            for row in self.rows:
+                if str(row["id"]) == str(row_id):
+                    return row
+            return None
+
+        def _store(self):
+            return Store(self.database)
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+    def _seed(self, tmp, count, *, deadline="", focus=False):
+        database = Path(tmp) / "jobs.sqlite3"
+        with Store(database) as store:
+            for index in range(1, count + 1):
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=index,
+                    message_date=None, matched=[], mode="copy", link=None,
+                )
+            rows = [dict(row) for row in store.review_jobs()]
+            for row in rows:
+                if deadline:
+                    store.update_deadline(row["chat_id"], row["message_id"], deadline)
+                if focus:
+                    store.set_focus(row["chat_id"], row["message_id"], True)
+            if focus:
+                rows = [dict(row) for row in store.focus_jobs()]
+            else:
+                rows = [dict(row) for row in store.review_jobs()]
+        return database, rows
+
+    @staticmethod
+    def _redirect_id(redirect):
+        from urllib.parse import parse_qs, urlparse
+
+        params = parse_qs(urlparse(redirect).query)
+        values = params.get("id")
+        return int(values[0]) if values else None
+
+    def test_mark_in_person_advances_to_the_next_card(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 3)
+            first, second = rows[0], rows[1]
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {
+                    "view": "active", "q": "", "channel": "",
+                    "filter_deadline": "", "action": "set_in_person",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            self.assertEqual(self._redirect_id(fake.payload["redirect"]), int(second["id"]))
+
+    def test_mark_in_person_on_last_card_steps_back_instead_of_restarting(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 3)
+            last, previous = rows[-1], rows[-2]
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{last['id']}/action",
+                {
+                    "view": "active", "q": "", "channel": "",
+                    "filter_deadline": "", "action": "set_in_person",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            self.assertEqual(self._redirect_id(fake.payload["redirect"]), int(previous["id"]))
+
+    def test_mark_online_from_in_person_page_returns_to_in_person_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            target = rows[0]
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{target['id']}/action",
+                {
+                    "view": "in_person", "return_view": "in_person",
+                    "action": "set_online",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            self.assertTrue(fake.payload["redirect"].startswith("/in-person?"))
+
+    def test_deadline_change_out_of_the_deadline_filter_advances(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 3, deadline="2026-11-20")
+            first, second = rows[0], rows[1]
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {
+                    "view": "active", "q": "", "channel": "",
+                    "filter_deadline": "2026-11-20",
+                    "action": "set_deadline", "deadline": "2026-12-01",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            self.assertEqual(self._redirect_id(fake.payload["redirect"]), int(second["id"]))
+
+    def test_removing_from_focus_advances_to_the_next_focused_job(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 3, focus=True)
+            first, second = rows[0], rows[1]
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {"view": "focus", "action": "toggle_focus"},
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            redirect = fake.payload["redirect"]
+            self.assertIn("view=focus", redirect)
+            self.assertEqual(self._redirect_id(redirect), int(second["id"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
