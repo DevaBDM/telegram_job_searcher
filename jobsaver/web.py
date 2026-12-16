@@ -275,18 +275,42 @@ SCRIPT = r"""
 (function () {
   history.scrollRestoration = "manual";
   var scrollKey = "jobsaver-review-scroll";
+  // Bumped on every real scroll input (wheel, touch, keys, scrollbar drag).
+  // A page that started loading before that input must not drag the reader
+  // back to the position the click started from.
+  var scrollMark = 0;
+  var pendingScrollTimers = [];
+  var cancelPendingScroll = function () {
+    while (pendingScrollTimers.length) {
+      window.clearTimeout(pendingScrollTimers.pop());
+    }
+  };
+  ["wheel", "touchstart", "touchmove", "pointerdown", "mousedown", "keydown"].forEach(function (name) {
+    window.addEventListener(name, function () {
+      scrollMark += 1;
+      // The reader is in control now: stop any delayed restore still queued.
+      cancelPendingScroll();
+    }, {passive: true});
+  });
   var savedScroll = null;
   try {
     savedScroll = JSON.parse(sessionStorage.getItem(scrollKey) || "null");
     sessionStorage.removeItem(scrollKey);
   } catch (err) {}
   var restoreScroll = function (y) {
+    // null means "keep the reader where they are"; only a number restores.
+    if (typeof y !== "number") return;
+    cancelPendingScroll();
     var restore = function () {
       var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
       window.scrollTo(0, Math.min(y, max));
     };
-    [0, 100, 300, 750, 1400].forEach(function (delay) {
-      window.setTimeout(restore, delay);
+    restore();
+    // A couple of short follow-ups for late height changes (fonts, the
+    // Telegram post text).  Any user scroll cancels them immediately, so the
+    // page can never snap back after the reader started scrolling.
+    [0, 120, 400].forEach(function (delay) {
+      pendingScrollTimers.push(window.setTimeout(restore, delay));
     });
   };
   if (savedScroll && Date.now() - savedScroll.at < 15000) restoreScroll(savedScroll.y);
@@ -330,9 +354,10 @@ SCRIPT = r"""
   var replaceReviewPage = function (markup, url, restoreY, push, previousY) {
     var parsed = new DOMParser().parseFromString(markup, "text/html");
     if (!parsed.body || !parsed.querySelector("main")) return false;
+    var keepY = typeof restoreY === "number" ? restoreY : window.scrollY;
     if (push) {
       history.replaceState(Object.assign({}, history.state || {}, {scrollY: previousY}), "", location.href);
-      history.pushState({scrollY: restoreY}, "", url);
+      history.pushState({scrollY: keepY}, "", url);
     }
     document.title = parsed.title;
     document.body.setAttribute("data-open", parsed.body.getAttribute("data-open") || "0");
@@ -360,6 +385,7 @@ SCRIPT = r"""
   var navigateTo = function (url, y, push) {
     var absUrl = url;
     try { absUrl = new URL(url, location.href).href; } catch (err) {}
+    var mark = scrollMark;
     fetch(absUrl, {cache: "no-store"})
       .then(function (response) {
         if (!response.ok) { location.href = absUrl; return; }
@@ -367,7 +393,11 @@ SCRIPT = r"""
       })
       .then(function (markup) {
         if (!markup) return;
-        if (!replaceReviewPage(markup, absUrl, y, push !== false, y)) location.href = absUrl;
+        // If the reader scrolled while the page was loading, keep them where
+        // they are now instead of snapping back to the click position.
+        var targetY = scrollMark === mark ? y : null;
+        var previousY = targetY === null ? window.scrollY : y;
+        if (!replaceReviewPage(markup, absUrl, targetY, push !== false, previousY)) location.href = absUrl;
       })
       .catch(function () { location.href = absUrl; });
   };
@@ -388,6 +418,7 @@ SCRIPT = r"""
     var path = "";
     try { path = new URL(actionUrl, location.href).pathname; } catch (err) {}
     var y = window.scrollY;
+    var mark = scrollMark;
     clearReviewPageCache();
     var data = new URLSearchParams(new FormData(form));
     if (submitterEl && submitterEl.name) data.append(submitterEl.name, submitterEl.value);
@@ -412,7 +443,7 @@ SCRIPT = r"""
               if (submitter && submitter.getAttribute("formtarget") === "_blank") {
                 window.open(payload.redirect, "_blank");
               } else {
-                navigateTo(payload.redirect, y);
+                navigateTo(payload.redirect, scrollMark === mark ? y : window.scrollY);
               }
             } else if (path === "/clean-artifact" && payload.ok) {
               document.querySelectorAll("li.artifact-item").forEach(function (li) {
@@ -430,9 +461,11 @@ SCRIPT = r"""
           });
         }
         return response.text().then(function (markup) {
+          var targetY = scrollMark === mark ? y : null;
+          var previousY = targetY === null ? window.scrollY : y;
           if (!response.ok) {
-            replaceReviewPage(markup, location.href, y, false, y);
-          } else if (!replaceReviewPage(markup, response.url, y, true, y)) {
+            replaceReviewPage(markup, location.href, targetY, false, previousY);
+          } else if (!replaceReviewPage(markup, response.url, targetY, true, previousY)) {
             location.href = response.url;
           }
           restoreSubmitter();
@@ -483,10 +516,12 @@ SCRIPT = r"""
             !targetUrl.searchParams.has("t") || !appPage(targetUrl.pathname)) return;
         e.preventDefault();
         var targetY = window.scrollY;
+        var mark = scrollMark;
         clearReviewPageCache();
         fetchReviewPage(targetUrl.href)
           .then(function (markup) {
-            if (!replaceReviewPage(markup, targetUrl.href, targetY, true, targetY)) {
+            var restoreY = scrollMark === mark ? targetY : null;
+            if (!replaceReviewPage(markup, targetUrl.href, restoreY, true, targetY)) {
               location.href = targetUrl.href;
             }
           })
@@ -527,9 +562,11 @@ SCRIPT = r"""
           var target = new URL(searchForm.getAttribute("action") || location.href, location.href);
           target.search = new URLSearchParams(new FormData(searchForm)).toString();
           var y = window.scrollY;
+          var mark = scrollMark;
           fetchReviewPage(target.href)
             .then(function (markup) {
-              if (!replaceReviewPage(markup, target.href, y, true, y)) location.href = target.href;
+              var restoreY = scrollMark === mark ? y : null;
+              if (!replaceReviewPage(markup, target.href, restoreY, true, y)) location.href = target.href;
             })
             .catch(function () { location.href = target.href; });
         };
@@ -552,8 +589,21 @@ SCRIPT = r"""
           .then(function (response) { return response.json(); })
           .then(function (result) {
             if (result.status === "ready" || result.status === "error") {
+              // The real post is often much taller than the one-line
+              // "Loading…" placeholder.  When that card sits above the
+              // viewport, growing it pushes the reader's content down; keep
+              // the viewport anchored instead of silently scrolling them back.
+              var beforeHeight = postText.offsetHeight;
+              var aboveViewport = postText.getBoundingClientRect().bottom < 0;
               postText.innerHTML = result.html;
               postText.dataset.status = result.status;
+              if (aboveViewport) {
+                var grew = postText.offsetHeight - beforeHeight;
+                if (grew) {
+                  cancelPendingScroll();
+                  window.scrollBy(0, grew);
+                }
+              }
             } else {
               window.setTimeout(pollPostText, 900);
             }
@@ -720,13 +770,15 @@ SCRIPT = r"""
   window.addEventListener("popstate", function (e) {
     var y = e.state && typeof e.state.scrollY === "number" ? e.state.scrollY : 0;
     var url = location.href;
+    var mark = scrollMark;
     fetch(url, {cache: "no-store"})
       .then(function (response) {
         if (!response.ok) throw new Error("back navigation failed");
         return response.text();
       })
       .then(function (markup) {
-        if (!replaceReviewPage(markup, url, y, false, y)) location.reload();
+        var restoreY = scrollMark === mark ? y : null;
+        if (!replaceReviewPage(markup, url, restoreY, false, y)) location.reload();
       })
       .catch(function () { location.reload(); });
   });

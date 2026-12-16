@@ -1352,5 +1352,21 @@ class ArtifactFilterPreservationTests(TempWork):
         self.assertIn("id=5", redirect)
 
 
+class ScrollRestoreTests(unittest.TestCase):
+    def test_user_scroll_cancels_pending_restores(self):
+        script = web.SCRIPT
+        self.assertIn("cancelPendingScroll", script)
+        self.assertIn(
+            '["wheel", "touchstart", "touchmove", "pointerdown", "mousedown", "keydown"]',
+            script,
+        )
+        self.assertNotIn("[0, 100, 300, 750, 1400]", script)
+
+    def test_loading_post_text_compensates_growth_above_viewport(self):
+        script = web.SCRIPT
+        self.assertIn("getBoundingClientRect().bottom < 0", script)
+        self.assertIn("window.scrollBy(0, grew)", script)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
