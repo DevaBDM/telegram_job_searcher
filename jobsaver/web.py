@@ -763,6 +763,22 @@ SCRIPT = r"""
     if (previousSimilar) prefetchReviewPage(previousSimilar.href);
     var nextSimilar = document.querySelector("a.similar-next[href]");
     if (nextSimilar) prefetchReviewPage(nextSimilar.href);
+    revealCurrentSidebarJob();
+  };
+  // Keep the selected job visible inside the scrollable "Jobs in this view"
+  // sidebar as the reader moves to the next/previous card.
+  var revealCurrentSidebarJob = function () {
+    var currentJob = document.querySelector(".job-list .queue li.current");
+    var jobList = currentJob && currentJob.closest ? currentJob.closest(".job-list") : null;
+    if (!currentJob || !jobList) return;
+    var margin = 12;
+    var itemRect = currentJob.getBoundingClientRect();
+    var listRect = jobList.getBoundingClientRect();
+    if (itemRect.top < listRect.top + margin) {
+      jobList.scrollTop -= (listRect.top + margin - itemRect.top);
+    } else if (itemRect.bottom > listRect.bottom - margin) {
+      jobList.scrollTop += (itemRect.bottom - (listRect.bottom - margin));
+    }
   };
   window.jobSaverInitReview = initReviewPage;
   initReviewPage();

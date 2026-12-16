@@ -1367,6 +1367,12 @@ class ScrollRestoreTests(unittest.TestCase):
         self.assertIn("getBoundingClientRect().bottom < 0", script)
         self.assertIn("window.scrollBy(0, grew)", script)
 
+    def test_sidebar_reveals_the_selected_job(self):
+        script = web.SCRIPT
+        self.assertIn("revealCurrentSidebarJob", script)
+        self.assertIn(".job-list .queue li.current", script)
+        self.assertIn("jobList.scrollTop", script)
+
 
 class ActionNavigateNextTests(unittest.TestCase):
     """Actions that remove a job from the current view advance to the next one."""
