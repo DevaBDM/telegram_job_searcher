@@ -1373,6 +1373,16 @@ class ScrollRestoreTests(unittest.TestCase):
         self.assertIn(".job-list .queue li.current", script)
         self.assertIn("jobList.scrollTop", script)
 
+    def test_sidebar_keeps_its_scroll_and_leaves_visible_jobs_alone(self):
+        script = web.SCRIPT
+        # The list is rebuilt on every swap, so its scrollTop has to be
+        # remembered instead of starting from 0 (which pinned the selected
+        # job to the bottom edge even when it was already visible).
+        self.assertIn("sidebarScroll", script)
+        self.assertIn("jobList.scrollTop = sidebarScroll.top", script)
+        self.assertIn("sidebarScroll.top = jobList.scrollTop", script)
+        self.assertIn("itemRect.top >= listRect.top + margin", script)
+
 
 class ActionNavigateNextTests(unittest.TestCase):
     """Actions that remove a job from the current view advance to the next one."""

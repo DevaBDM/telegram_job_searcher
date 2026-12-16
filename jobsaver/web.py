@@ -766,19 +766,32 @@ SCRIPT = r"""
     revealCurrentSidebarJob();
   };
   // Keep the selected job visible inside the scrollable "Jobs in this view"
-  // sidebar as the reader moves to the next/previous card.
+  // sidebar.  The whole card is rebuilt on every SPA swap, so the sidebar
+  // scrollTop starts at 0 each time: remember it across renders and only move
+  // it when the selected job really is outside the visible part of the list.
+  var sidebarScroll = {top: 0};
   var revealCurrentSidebarJob = function () {
     var currentJob = document.querySelector(".job-list .queue li.current");
     var jobList = currentJob && currentJob.closest ? currentJob.closest(".job-list") : null;
     if (!currentJob || !jobList) return;
+    jobList.scrollTop = sidebarScroll.top;
+    jobList.addEventListener("scroll", function () {
+      sidebarScroll.top = jobList.scrollTop;
+    }, {passive: true});
     var margin = 12;
     var itemRect = currentJob.getBoundingClientRect();
     var listRect = jobList.getBoundingClientRect();
-    if (itemRect.top < listRect.top + margin) {
-      jobList.scrollTop -= (listRect.top + margin - itemRect.top);
-    } else if (itemRect.bottom > listRect.bottom - margin) {
-      jobList.scrollTop += (itemRect.bottom - (listRect.bottom - margin));
+    if (itemRect.top >= listRect.top + margin && itemRect.bottom <= listRect.bottom - margin) {
+      sidebarScroll.top = jobList.scrollTop;
+      return;
     }
+    // Bring it into view by centring it, rather than gluing it to an edge.
+    var target = jobList.scrollTop + (itemRect.top - listRect.top)
+      - (jobList.clientHeight - itemRect.height) / 2;
+    jobList.scrollTop = Math.max(
+      0, Math.min(target, jobList.scrollHeight - jobList.clientHeight)
+    );
+    sidebarScroll.top = jobList.scrollTop;
   };
   window.jobSaverInitReview = initReviewPage;
   initReviewPage();
