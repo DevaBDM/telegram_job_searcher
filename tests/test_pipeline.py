@@ -1382,6 +1382,9 @@ class ScrollRestoreTests(unittest.TestCase):
         self.assertIn("jobList.scrollTop = sidebarScroll.top", script)
         self.assertIn("sidebarScroll.top = jobList.scrollTop", script)
         self.assertIn("itemRect.top >= listRect.top + margin", script)
+        # Moving down reveals at the bottom edge, moving up at the top edge.
+        self.assertIn("jobList.scrollTop += itemRect.bottom - (listRect.bottom - margin)", script)
+        self.assertIn("jobList.scrollTop -= (listRect.top + margin) - itemRect.top", script)
 
 
 class ActionNavigateNextTests(unittest.TestCase):

@@ -785,12 +785,13 @@ SCRIPT = r"""
       sidebarScroll.top = jobList.scrollTop;
       return;
     }
-    // Bring it into view by centring it, rather than gluing it to an edge.
-    var target = jobList.scrollTop + (itemRect.top - listRect.top)
-      - (jobList.clientHeight - itemRect.height) / 2;
-    jobList.scrollTop = Math.max(
-      0, Math.min(target, jobList.scrollHeight - jobList.clientHeight)
-    );
+    // Natural flow: moving down scrolls just enough to bring the item in at
+    // the bottom edge, moving up does the same at the top edge.
+    if (itemRect.bottom > listRect.bottom - margin) {
+      jobList.scrollTop += itemRect.bottom - (listRect.bottom - margin);
+    } else if (itemRect.top < listRect.top + margin) {
+      jobList.scrollTop -= (listRect.top + margin) - itemRect.top;
+    }
     sidebarScroll.top = jobList.scrollTop;
   };
   window.jobSaverInitReview = initReviewPage;
