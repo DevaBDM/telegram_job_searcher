@@ -3701,7 +3701,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         """Copy this job's CV PDF and cover-letter PDF to Desktop/tailored.
 
         Only those two PDFs are copied, into the ``tailored`` folder on the
-        Desktop and renamed to ``cv_dawit_berhan.pdf`` / ``cover_letter.pdf``.
+        Desktop and renamed to ``cv_dawit_berhan.pdf`` / ``cover_letter_dawit_berhan.pdf``.
         The generated originals stay in the vault (use Clean to remove them).
         """
         row_id = path[len("/job/") : -len("/move-to-desktop")]

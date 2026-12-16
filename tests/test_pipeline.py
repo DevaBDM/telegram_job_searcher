@@ -871,9 +871,9 @@ class CopyToDesktopTests(TempWork):
             )
         self.assertEqual(target_dir, str(desktop))
         names = {Path(item).name for item in copied}
-        self.assertEqual(names, {"cv_dawit_berhan.pdf", "cover_letter.pdf"})
+        self.assertEqual(names, {"cv_dawit_berhan.pdf", "cover_letter_dawit_berhan.pdf"})
         self.assertEqual((desktop / "cv_dawit_berhan.pdf").read_bytes(), b"cv")
-        self.assertEqual((desktop / "cover_letter.pdf").read_bytes(), b"letter")
+        self.assertEqual((desktop / "cover_letter_dawit_berhan.pdf").read_bytes(), b"letter")
         # The email letter, the .tex and templates are left behind, and the
         # generated originals stay put.
         self.assertFalse((desktop / "cover_letter_email.md").exists())
@@ -918,10 +918,10 @@ class CopyToDesktopTests(TempWork):
             )
         self.assertEqual(
             {Path(item).name for item in copied},
-            {"cv_dawit_berhan.pdf", "cover_letter.pdf"},
+            {"cv_dawit_berhan.pdf", "cover_letter_dawit_berhan.pdf"},
         )
         self.assertEqual((desktop / "cv_dawit_berhan.pdf").read_bytes(), b"CVPDF")
-        self.assertEqual((desktop / "cover_letter.pdf").read_bytes(), b"LETTERPDF")
+        self.assertEqual((desktop / "cover_letter_dawit_berhan.pdf").read_bytes(), b"LETTERPDF")
 
 
 class DuplicateCheckTests(TempWork):
