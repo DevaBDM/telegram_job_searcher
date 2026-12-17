@@ -1547,6 +1547,10 @@ def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
         parts.append("Apply via application link")
     elif mode == "telegram" and not phone:
         parts.append("Apply via Telegram")
+    if str(_value(row, "apply_credentials", 0) or 0) == "1":
+        parts.append("Credentials requested")
+    if str(_value(row, "apply_single_pdf", 0) or 0) == "1":
+        parts.append("Single combined PDF requested")
     return " · ".join(parts)
 
 
@@ -1589,6 +1593,53 @@ def _open_outlook_draft(
             timeout=45,
         )
         return completed.returncode == 0
+    except Exception:
+        return False
+
+
+def _find_credentials_pdf(target_dir: str) -> str:
+    """Return the credentials PDF in Desktop/tailored if present."""
+    try:
+        folder = Path(target_dir)
+        if not folder.is_dir():
+            return ""
+        candidates = [
+            p for p in folder.iterdir()
+            if p.is_file()
+            and p.suffix.casefold() == ".pdf"
+            and p.name.casefold().startswith("credentials")
+        ]
+        if not candidates:
+            return ""
+        candidates.sort(key=lambda p: p.name.casefold())
+        return str(candidates[0])
+    except OSError:
+        return ""
+
+
+def _combine_pdfs(paths: list[str], out_path: Path) -> bool:
+    """Merge PDFs in the given order into ``out_path`` using pdfunite.
+
+    pdfunite ships with MiKTeX. Returns True when ``out_path`` was written.
+    """
+    if len(paths) < 2:
+        return False
+    tool = shutil.which("pdfunite")
+    if not tool:
+        return False
+    try:
+        if out_path.exists():
+            out_path.unlink()
+        completed = subprocess.run(
+            [tool, *paths, str(out_path)],
+            capture_output=True,
+            timeout=120,
+        )
+        return (
+            completed.returncode == 0
+            and out_path.is_file()
+            and out_path.stat().st_size > 0
+        )
     except Exception:
         return False
 
@@ -4409,11 +4460,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _classify_apply_method(self, posting: str) -> dict[str, str]:
         """Ask the local LLM to classify how this job should be applied.
 
-        Returns a dict with keys: type, message, email, subject, link, phone.
+        Returns a dict with keys: type, message, email, subject, link, phone,
+        credentials, single_pdf.
         ``type`` is the single best type chosen by priority:
         email > link > telegram > button > others > in_person.
         ``message`` is a human-readable summary of everything identified
         (e.g. "Apply by email: hr@example.com · Application link: https://...").
+        ``credentials``/``single_pdf`` are "1" or "0".
         Falls back to ``online`` with an empty message if the LLM is
         unreachable or returns garbage.
         """
@@ -4424,27 +4477,35 @@ class ReviewHandler(BaseHTTPRequestHandler):
         model = os.environ.get("LLAMA_SERVER_MODEL", "local")
         system = (
             "You classify how a job posting should be applied for. "
-            "Return ONLY a JSON object with fields: types, message, email, subject, link, phone. "
+            "Return ONLY a JSON object with fields: types, message, email, subject, "
+            "link, phone, credentials, single_pdf. "
             "Valid types (in priority order): email, link, telegram, button, others, in_person. "
             "types: a list of all applicable types found, sorted by the priority above. "
             "message: a short human-readable summary of what was identified "
             "(e.g. \"Apply by email: hr@example.com\", \"Application link: https://example.com/apply\", "
             "\"Telegram: +251 91 123 4567\", \"In person at the office\", \"Not applicable\"). "
             "email: the recipient email address if email applies, else empty string. "
-            "subject: a suggested email subject line if email applies, else empty string. "
+            "subject: ONLY if the posting explicitly instructs an email subject line "
+            "(e.g. 'use this subject: ...', 'email subject: ...'), copy that exact wording; "
+            "otherwise return an empty string. Do not invent a subject. "
             "link: the application/form URL if link applies, else empty string. "
             "phone: the phone number if telegram applies, else empty string. "
+            "credentials: true if the posting asks the applicant to provide credentials "
+            "(certificates, transcripts, credentials documents), else false. "
+            "single_pdf: true if the posting asks for one combined/single PDF of the "
+            "application documents, else false. "
             "Base your answer only on the posting text. Do not explain outside JSON."
         )
         user = (
             "Job posting text:\n"
             + posting[:12000]
-            + '\n\nClassify as JSON: {"types": ["..."], "message": "...", "email": "...", "subject": "...", "link": "...", "phone": "..."}'
+            + '\n\nClassify as JSON: {"types": ["..."], "message": "...", "email": "...", '
+            '"subject": "...", "link": "...", "phone": "...", "credentials": false, "single_pdf": false}'
         )
         payload = {
             "model": model,
             "temperature": 0,
-            "max_tokens": 160,
+            "max_tokens": 220,
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -4462,7 +4523,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "subject": "",
             "link": "",
             "phone": "",
+            "credentials": "0",
+            "single_pdf": "0",
         }
+
+        def as_bool_flag(value: Any) -> str:
+            if isinstance(value, bool):
+                return "1" if value else "0"
+            return "1" if str(value or "").strip().lower() in {"true", "yes", "1"} else "0"
+
         priority = ["email", "link", "telegram", "button", "others", "in_person"]
         try:
             with _urlrequest.urlopen(req, timeout=30) as response:
@@ -4486,6 +4555,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 result["subject"] = str(extracted.get("subject", "") or "").strip()
                 result["link"] = str(extracted.get("link", "") or "").strip()
                 result["phone"] = str(extracted.get("phone", "") or "").strip()
+                result["credentials"] = as_bool_flag(extracted.get("credentials", False))
+                result["single_pdf"] = as_bool_flag(extracted.get("single_pdf", False))
         except Exception:
             pass
         return result
@@ -4623,6 +4694,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     details["type"], details["message"],
                     details["email"], details["subject"],
                     details["link"], details["phone"],
+                    details["credentials"] == "1",
+                    details["single_pdf"] == "1",
                 )
             type_labels = {
                 "email": "by email",
@@ -4643,6 +4716,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 "apply_subject": details["subject"],
                 "apply_link": details["link"],
                 "apply_phone": details["phone"],
+                "apply_credentials": details["credentials"],
+                "apply_single_pdf": details["single_pdf"],
                 "redirect": _review_query(
                     token, view=view, query=query, channel=channel,
                     deadline=deadline, row_id=current_id,
@@ -4656,6 +4731,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             apply_subject = str(_value(row, "apply_subject", "") or "").strip()
             apply_link = str(_value(row, "apply_link", "") or "").strip()
             apply_phone = str(_value(row, "apply_phone", "") or "").strip()
+            apply_credentials = bool(int(_value(row, "apply_credentials", 0) or 0))
+            apply_single_pdf = bool(int(_value(row, "apply_single_pdf", 0) or 0))
             key = pipeline.state_key(row)
             entry = pipeline.entry_for(key)
             # The email body is the job's tailored Markdown cover letter.
@@ -4669,15 +4746,36 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     body = candidate.read_text(encoding="utf-8")
                 except OSError:
                     body = ""
-            # Make the CV + cover-letter PDFs available in Desktop/tailored so
-            # the user can attach them to the email draft.
-            attachments: list[str] = []
+            # Prepare renamed copies in Desktop/tailored (cv_dawit_berhan.pdf,
+            # cover_letter_dawit_berhan.pdf) from this job's tailored PDFs.
+            # If the job has not been tailored, stop here.
             try:
-                attachments, _ = pipeline.copy_job_pdfs_to_desktop(
+                copied, target_dir = pipeline.copy_job_pdfs_to_desktop(
                     entry.get("artifacts") or []
                 )
             except Exception:
-                attachments = []
+                copied, target_dir = [], ""
+            copied_by_name = {Path(p).name.casefold(): p for p in copied}
+            cv_path = copied_by_name.get("cv_dawit_berhan.pdf", "")
+            letter_path = copied_by_name.get("cover_letter_dawit_berhan.pdf", "")
+            if not cv_path or not letter_path:
+                self._json(400, {
+                    "ok": False,
+                    "error": "Not tailored yet — CV and cover letter PDFs were not found. Run Tailor for this job first.",
+                })
+                return
+            credentials_path = _find_credentials_pdf(target_dir)
+            attachments: list[str] = [letter_path, cv_path]
+            if apply_credentials and credentials_path:
+                attachments.append(credentials_path)
+            if apply_single_pdf:
+                combined_path = Path(target_dir) / "dawit_berhan_application.pdf"
+                ordered = [letter_path, cv_path]
+                if apply_credentials and credentials_path:
+                    ordered.append(credentials_path)
+                # Order for the combined PDF: cover letter, CV, credentials.
+                if _combine_pdfs(ordered, combined_path):
+                    attachments = [str(combined_path)]
             if apply_mode == "email":
                 if not apply_email:
                     self._json(400, {"ok": False, "error": "No recipient email was identified. Click Identify application first."})
@@ -4685,11 +4783,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 if not apply_subject:
                     title = str(entry.get("role") or entry.get("title") or "").strip()
                     org = str(entry.get("organization") or entry.get("org") or "").strip()
-                    apply_subject = (
-                        "Application"
-                        + (f" for {title}" if title else "")
-                        + (f" at {org}" if org else "")
-                    )
+                    apply_subject = f"Application for {title or org or 'the advertised position'}"
                 # Prepare a draft with attachments in Outlook when possible;
                 # never send — the user reviews and clicks Send.
                 if _open_outlook_draft(apply_email, apply_subject, body, attachments):

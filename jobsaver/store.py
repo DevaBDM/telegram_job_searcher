@@ -166,6 +166,14 @@ class Store:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_link TEXT")
         if "apply_phone" not in saved_columns:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_phone TEXT")
+        if "apply_credentials" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN apply_credentials INTEGER NOT NULL DEFAULT 0"
+            )
+        if "apply_single_pdf" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN apply_single_pdf INTEGER NOT NULL DEFAULT 0"
+            )
 
         audit_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
@@ -494,12 +502,16 @@ class Store:
         subject: str | None = None,
         link: str | None = None,
         phone: str | None = None,
+        credentials: bool = False,
+        single_pdf: bool = False,
     ) -> bool:
         """Record how this job should be applied, plus the model's notes.
 
         Stores the application type in ``apply_mode`` and the model's
         human-readable message (and any extracted email/subject/link/phone)
         in the dedicated columns so the job page can show them back to the user.
+        ``credentials``/``single_pdf`` record whether the posting asks for
+        credential documents or a single combined PDF.
         """
         raw = str(mode or "").strip().lower().replace("-", "_").replace(" ", "_")
         valid = {"email", "link", "button", "telegram", "others", "in_person"}
@@ -507,7 +519,8 @@ class Store:
         with self._cursor() as cursor:
             cursor.execute(
                 "UPDATE saved_messages SET apply_mode = ?, apply_note = ?, "
-                "apply_email = ?, apply_subject = ?, apply_link = ?, apply_phone = ? "
+                "apply_email = ?, apply_subject = ?, apply_link = ?, apply_phone = ?, "
+                "apply_credentials = ?, apply_single_pdf = ? "
                 "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
                 (
                     normalized,
@@ -516,6 +529,8 @@ class Store:
                     subject or "",
                     link or "",
                     phone or "",
+                    1 if credentials else 0,
+                    1 if single_pdf else 0,
                     chat_id,
                     message_id,
                 ),
