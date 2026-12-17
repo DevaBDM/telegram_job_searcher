@@ -5119,6 +5119,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "link, phone, credentials, single_pdf. "
             "Valid types (in priority order): email, link, telegram, button, others, in_person. "
             "types: a list of all applicable types found, sorted by the priority above. "
+            "If the posting contains an email address for applications, always include \"email\" "
+            "in types and extract the address. "
             "message: a short human-readable summary of what was identified "
             "(e.g. \"Apply by email: hr@example.com\", \"Application link: https://example.com/apply\", "
             "\"Telegram: +251 91 123 4567\", \"In person at the office\", \"Not applicable\"). "
