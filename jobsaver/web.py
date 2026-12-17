@@ -445,7 +445,10 @@ SCRIPT = r"""
             // Navigate to the redirect URL without a full page reload.
             if (payload.redirect) {
               if (submitter && submitter.getAttribute("formtarget") === "_blank") {
-                window.open(payload.redirect, "_blank");
+                // Popup blockers can reject window.open outside the click's
+                // activation window; fall back to navigating this tab.
+                var popup = window.open(payload.redirect, "_blank");
+                if (!popup) navigateTo(payload.redirect, scrollMark === mark ? y : window.scrollY);
               } else {
                 navigateTo(payload.redirect, scrollMark === mark ? y : window.scrollY);
               }
@@ -2275,7 +2278,7 @@ def render_review(
             <input type="hidden" name="channel" value="{_e(channel)}">
             <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
             <input type="hidden" name="action" value="apply_identify">
-            <button type="submit" formtarget="_blank"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
+            <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
           </form>
           <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
             {_token_input(token)}
@@ -2284,7 +2287,7 @@ def render_review(
             <input type="hidden" name="channel" value="{_e(channel)}">
             <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
             <input type="hidden" name="action" value="apply_this_job">
-            <button type="submit" formtarget="_blank"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
+            <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
           </form>
         </div>
       </section>
