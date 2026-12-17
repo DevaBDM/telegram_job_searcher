@@ -632,6 +632,12 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn(str(doc), page)
         self.assertIn('action="/job/9/clean-artifacts"', page)
         self.assertIn("Mark as online", page)
+        # The primary action opens the Telegram post (like "o" on Active),
+        # and the job page stays available as a secondary link.
+        self.assertIn("Open in Telegram (o)", page)
+        self.assertIn('href="tg://resolve?domain=alpha&amp;post=2"', page)
+        self.assertIn('href="/job/9?t=test"', page)
+        self.assertIn("Job page", page)
 
     def test_layout_has_clean_all_and_in_person_link_everywhere(self):
         page = web._layout("x", "<p>y</p>", token="test").decode()
@@ -1535,6 +1541,24 @@ class ActionNavigateNextTests(unittest.TestCase):
             )
             self.assertEqual(fake.code, 200)
             self.assertEqual(self._redirect_id(fake.payload["redirect"]), int(second["id"]))
+
+    def test_mark_in_person_keeps_the_tailored_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            target = rows[0]
+            fake = self.FakeHandler(database, rows)
+            with patch.object(web, "_clean_job_generated_files") as clean:
+                web.ReviewHandler._action(
+                    fake,
+                    f"/job/{target['id']}/action",
+                    {
+                        "view": "active", "q": "", "channel": "",
+                        "filter_deadline": "", "action": "set_in_person",
+                    },
+                    "tok",
+                )
+            self.assertEqual(fake.code, 200)
+            clean.assert_not_called()
 
     def test_mark_in_person_on_last_card_steps_back_instead_of_restarting(self):
         with tempfile.TemporaryDirectory() as tmp:

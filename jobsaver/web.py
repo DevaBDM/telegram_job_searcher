@@ -2392,9 +2392,27 @@ def render_in_person(
   <button name="action" value="set_online">Mark as online</button>
 </form>'''
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
+        deep = telegram_deep_link(
+            link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0))
+        )
+        open_href = deep or link or ""
         link_cell = (
             f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>'
             if link else "(no stored link)"
+        )
+        if open_href:
+            open_telegram = (
+                f'<a class="btn primary" id="act-open" href="{_e(open_href)}">'
+                f'Open in Telegram (o)</a>'
+            )
+        else:
+            open_telegram = (
+                '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">'
+                'No Telegram link</span>'
+            )
+        telegram_web = (
+            f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
+            if link and deep else ""
         )
         cards.append(f'''
 <article class="card in-person-card" data-job-id="{_e(row_id)}">
@@ -2410,7 +2428,9 @@ def render_in_person(
   </dl>
   {artifact_block}
   <div class="row" style="margin-top:10px">
-    <a class="btn primary" href="{_e(job_page)}">Open job page</a>
+    {open_telegram}
+    {telegram_web}
+    <a class="btn" href="{_e(job_page)}">Job page</a>
     {mark_online}
   </div>
 </article>''')
