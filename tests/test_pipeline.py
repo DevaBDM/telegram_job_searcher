@@ -641,6 +641,47 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Combine all for printing (PDF)", page)
         self.assertIn('name="action" value="combine_print"', page)
 
+    def test_render_ready_to_apply_lists_tailored_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / "cover_letter_Dawit_Berhan.md"
+            doc.write_text("# Hiring Manager", encoding="utf-8")
+            row = {
+                "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+                "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+                "link": "https://t.me/alpha/3", "apply_mode": "email",
+                "apply_email": "hr@example.com", "matched": "Engineer",
+                "archived_at": None,
+            }
+            with patch.object(pipeline, "VAULT_ROOT", root), patch.object(
+                pipeline, "entry_for", return_value={"artifacts": [str(doc)]}
+            ):
+                page = web.render_ready_to_apply(
+                    token="test", rows=[row], ready_to_apply_count=1, total_saved=1,
+                ).decode()
+        self.assertIn("Ready to apply", page)
+        self.assertIn("Tailored documents", page)
+        self.assertIn(str(doc), page)
+        self.assertIn("Open in Obsidian", page)
+        self.assertIn("Apply this job", page)
+        self.assertIn('name="action" value="apply_this_job"', page)
+        self.assertIn("Mark as in-person application", page)
+        self.assertIn("Open in Telegram (o)", page)
+        self.assertIn('href="tg://resolve?domain=alpha&amp;post=3"', page)
+        self.assertIn("Job page", page)
+
+    def test_view_tabs_includes_ready_to_apply(self):
+        tabs = web._view_tabs(
+            token="tok", view="active", ready_to_apply_count=3,
+        )
+        self.assertIn("Ready to apply (3)", tabs)
+        self.assertIn("/ready-to-apply?t=tok", tabs)
+
+    def test_layout_has_ready_to_apply_link(self):
+        page = web._layout("x", "<p>y</p>", token="test", ready_to_apply_count=2).decode()
+        self.assertIn("Ready to apply (2)", page)
+        self.assertIn("/ready-to-apply?t=test", page)
+
     def test_layout_has_clean_all_and_in_person_link_everywhere(self):
         page = web._layout("x", "<p>y</p>", token="test").decode()
         self.assertIn('action="/clean-specific"', page)
@@ -746,6 +787,44 @@ class InPersonStoreTests(unittest.TestCase):
                 self.assertEqual(
                     [int(item["id"]) for item in store.in_person_jobs()],
                     [int(in_person["id"])],
+                )
+
+    def test_ready_to_apply_counts_and_lists_active_non_in_person_jobs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/1",
+                )
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=2, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/2",
+                )
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=3, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/3",
+                )
+                online = store.find_saved(-1, 1)
+                later = store.find_saved(-1, 2)
+                archived = store.find_saved(-1, 3)
+                store.archive_saved(
+                    archived["chat_id"], archived["message_id"], archived=True
+                )
+
+                # Archived jobs are excluded; in-person jobs are excluded too.
+                self.assertEqual(store.count_ready_to_apply(), 2)
+                ids = {int(item["id"]) for item in store.ready_to_apply_jobs()}
+                self.assertEqual(ids, {int(online["id"]), int(later["id"])})
+                self.assertNotIn(int(archived["id"]), ids)
+
+                store.set_apply_mode(
+                    later["chat_id"], later["message_id"], "in_person"
+                )
+                self.assertEqual(store.count_ready_to_apply(), 1)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.ready_to_apply_jobs()],
+                    [int(online["id"])],
                 )
 
 
@@ -1093,6 +1172,105 @@ class DocumentedCheckOpenTests(TempWork):
         self.assertIn("Possible matching documents", page)
         self.assertIn("Open in Obsidian", page)
         self.assertIn("obsidian://open?path=", page)
+
+
+class ObsidianOpenTests(TempWork):
+    """Verifying that Markdown artifacts open in Obsidian and other files open
+    with their default app / folder."""
+
+    def test_obsidian_uri_builds_a_file_uri_for_existing_markdown(self):
+        root = Path(self._tmp.name)
+        note = root / "25 - Opportunities Pipeline" / "Jobs & Internships" / "Acme.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("# Acme\n", encoding="utf-8")
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            uri = web._obsidian_uri("25 - Opportunities Pipeline/Jobs & Internships/Acme.md")
+        self.assertTrue(uri.startswith("obsidian://open?path="))
+        self.assertIn("&paneType=tab", uri)
+
+    def test_obsidian_uri_returns_empty_for_missing_or_non_markdown(self):
+        root = Path(self._tmp.name)
+        pdf = root / "file.pdf"
+        pdf.write_bytes(b"%PDF")
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            self.assertEqual(web._obsidian_uri("does-not-exist.md"), "")
+            self.assertEqual(web._obsidian_uri("file.pdf"), "")
+
+    def test_launch_artifact_opens_folder(self):
+        root = Path(self._tmp.name)
+        folder = root / "some-folder"
+        folder.mkdir()
+        target = folder / "anything.md"
+        with patch.object(web.os, "startfile") as startfile, patch.object(
+            web, "webbrowser"
+        ) as browser:
+            result = web.ReviewHandler._launch_artifact(
+                SimpleNamespace(), target, "folder", "tok"
+            )
+        self.assertTrue(result)
+        startfile.assert_called_once_with(str(folder))
+
+    def test_launch_artifact_opens_markdown_in_obsidian(self):
+        root = Path(self._tmp.name)
+        note = root / "letter.md"
+        note.write_text("# x\n", encoding="utf-8")
+        opened = []
+        with patch.object(web, "webbrowser") as browser:
+            browser.open.side_effect = lambda uri, **kw: opened.append(uri) or True
+            result = web.ReviewHandler._launch_artifact(
+                SimpleNamespace(), note, "file", "tok"
+            )
+        self.assertTrue(result)
+        self.assertTrue(any("obsidian://open?path=" in u for u in opened))
+
+    def test_ready_to_apply_route_lists_tailored_jobs(self):
+        from datetime import timezone
+        root = Path(self._tmp.name)
+        doc = root / "cover_letter_Dawit_Berhan.md"
+        doc.write_text("# Hiring Manager", encoding="utf-8")
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": "email",
+            "matched": "Engineer", "archived_at": None,
+        }
+
+        class FakeStore:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def ready_to_apply_jobs(self):
+                return [row]
+            def count_saved(self): return 1
+            def count_archived(self): return 0
+            def count_trashed(self): return 0
+            def count_focus(self): return 0
+            def count_focus_due(self, today): return 0
+            def count_in_person(self): return 0
+
+        class FakeHandler:
+            def __init__(self):
+                self.code = None
+                self.body = None
+                self.server = SimpleNamespace(
+                    config=SimpleNamespace(scan=SimpleNamespace(tz=timezone.utc))
+                )
+            def _store(self):
+                return FakeStore()
+            def _send(self, code, body):
+                self.code, self.body = code, body
+
+        with patch.object(pipeline, "VAULT_ROOT", root), patch.object(
+            pipeline, "entry_for", return_value={"artifacts": [str(doc)]}
+        ):
+            fake = FakeHandler()
+            web.ReviewHandler._ready_to_apply(fake, {}, "tok")
+        self.assertEqual(fake.code, 200)
+        html = fake.body.decode()
+        self.assertIn("Ready to apply", html)
+        self.assertIn(str(doc), html)
+        self.assertIn("Open in Obsidian", html)
 
 
 class CliFlagTests(unittest.TestCase):

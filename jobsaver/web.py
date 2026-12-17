@@ -497,7 +497,7 @@ SCRIPT = r"""
   // falls back to a full page reload just because it is not the root page.
   var appPage = function (pathname) {
     if (pathname === "/") return true;
-    return ["/job/", "/in-person", "/analysis", "/run/", "/tailor-models"].some(function (prefix) {
+    return ["/job/", "/in-person", "/ready-to-apply", "/analysis", "/run/", "/tailor-models"].some(function (prefix) {
       return pathname === prefix || pathname.indexOf(prefix) === 0;
     });
   };
@@ -942,7 +942,7 @@ def _badges(entry: Mapping[str, Any]) -> str:
     return "".join(chips)
 
 
-def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0) -> bytes:
+def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0, ready_to_apply_count: int = 0) -> bytes:
     in_person_label = "In person" + (f" ({in_person_count})" if in_person_count else "")
     tailor_status = tailor_models.status_payload()
     tailor_label = tailor_models.status_summary(tailor_status)
@@ -957,6 +957,7 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
   <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
   <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
   <a class="btn" href="{_e(_in_person_query(token))}">{_e(in_person_label)}</a>
+  <a class="btn" href="{_e(_ready_to_apply_query(token))}">{_e("Ready to apply" + (f" ({ready_to_apply_count})" if ready_to_apply_count else ""))}</a>
   <a class="btn" href="{_e(tailor_href)}">Tailor models</a>
   <a class="chip {_e(tailor_class)}" id="tailor-status" href="{_e(tailor_href)}"
      title="Online model, API keys and the last routing decision">{_e(tailor_label)}</a>
@@ -1415,6 +1416,10 @@ def _in_person_query(token: str) -> str:
     return "/in-person?" + urlencode({"t": token})
 
 
+def _ready_to_apply_query(token: str) -> str:
+    return "/ready-to-apply?" + urlencode({"t": token})
+
+
 def _job_query(token: str, row_id: int, view: str = "active") -> str:
     return f"/job/{int(row_id)}?" + urlencode({"t": token, "view": view})
 
@@ -1433,6 +1438,7 @@ def _view_tabs(
     focus_due_count: int = 0,
     similar_count: int = 0,
     in_person_count: int = 0,
+    ready_to_apply_count: int = 0,
 ) -> str:
     active = "btn active-filter"
     normal = "btn"
@@ -1452,6 +1458,7 @@ def _view_tabs(
         include_tailored=include_tailored,
     )
     in_person_class = active if view == "in_person" else normal
+    ready_class = active if view == "ready_to_apply" else normal
     return " ".join(
         [
             tab("active", "Active"),
@@ -1459,6 +1466,7 @@ def _view_tabs(
             f'<a class="{focus_class}" href="{_e(focus_href)}">{_e(focus_label)}</a>',
             tab("similar", f"Similar hidden ({similar_count})"),
             f'<a class="{in_person_class}" href="{_e(_in_person_query(token))}">In person ({in_person_count})</a>',
+            f'<a class="{ready_class}" href="{_e(_ready_to_apply_query(token))}">Ready to apply ({ready_to_apply_count})</a>',
             tab("trash", f"Trash ({total_trashed})"),
         ]
     )
@@ -1727,6 +1735,7 @@ def render_review(
     focus_due_count: int = 0,
     similar_count: int = 0,
     in_person_count: int = 0,
+    ready_to_apply_count: int = 0,
     error: str = "",
     paused: bool = False,
     has_posting: bool = False,
@@ -1788,6 +1797,7 @@ def render_review(
         focus_due_count=focus_due_count,
         similar_count=similar_count,
         in_person_count=in_person_count,
+        ready_to_apply_count=ready_to_apply_count,
     )
     undo_ids = _parse_undo_ids(undo_id)
     undo_hidden = (
@@ -2384,6 +2394,7 @@ def render_review(
         counts=counts,
         auto_open=auto_open and bool(deep or link),
         in_person_count=in_person_count,
+        ready_to_apply_count=ready_to_apply_count,
     )
 
 
@@ -2545,6 +2556,197 @@ def render_in_person(
         token=token,
         counts=counts,
         in_person_count=in_person_count,
+    )
+
+
+def render_ready_to_apply(
+    *,
+    token: str,
+    rows: list[Mapping[str, Any]],
+    message: str = "",
+    total_saved: int = 0,
+    total_archived: int = 0,
+    total_trashed: int = 0,
+    focus_count: int = 0,
+    focus_due_count: int = 0,
+    in_person_count: int = 0,
+    ready_to_apply_count: int = 0,
+) -> bytes:
+    counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
+    tabs = _view_tabs(
+        token,
+        view="ready_to_apply",
+        total_archived=total_archived,
+        total_trashed=total_trashed,
+        focus_count=focus_count,
+        focus_due_count=focus_due_count,
+        in_person_count=in_person_count,
+        ready_to_apply_count=ready_to_apply_count,
+    )
+    notice = (
+        f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
+        if message else ""
+    )
+    back_to_active = _review_query(token, view="active")
+    cards: list[str] = []
+    for row in rows:
+        row_id = _value(row, "id")
+        entry = pipeline.entry_for(pipeline.state_key(row))
+        title = (
+            _post_title(row)
+            or str(_value(row, "matched"))
+            or str(_value(row, "chat_title"))
+            or f"Job {row_id}"
+        )
+        link = _link(row)
+        job_page = f"/job/{_e(row_id)}?t={quote(token)}"
+        artifacts = _existing_artifacts(entry)
+        if artifacts:
+            items = _artifact_action_items(
+                artifacts,
+                token,
+                f"/job/{_e(row_id)}/open-artifact",
+                referer=_ready_to_apply_query(token),
+                filters=(
+                    '<input type="hidden" name="return_view" value="ready_to_apply">'
+                    '<input type="hidden" name="view" value="ready_to_apply">'
+                ),
+            )
+            artifact_block = (
+                '<div class="artifact-block"><strong>Tailored documents</strong>'
+                f'<ul class="artifact-list">{items}</ul>'
+                '<div class="row" style="margin-top:8px">'
+                f'<form method="post" action="/job/{_e(row_id)}/clean-artifacts"'
+                f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
+                f'{_token_input(token)}'
+                '<input type="hidden" name="return_view" value="ready_to_apply">'
+                '<input type="hidden" name="view" value="ready_to_apply">'
+                '<button class="danger" type="submit">Clean this job\'s files</button>'
+                '</form>'
+                f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">'
+                f'{_token_input(token)}'
+                '<input type="hidden" name="return_view" value="ready_to_apply">'
+                '<input type="hidden" name="view" value="ready_to_apply">'
+                '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
+                '</form>'
+                f'<form method="post" action="/job/{_e(row_id)}/action">'
+                f'{_token_input(token)}'
+                '<input type="hidden" name="return_view" value="ready_to_apply">'
+                '<input type="hidden" name="view" value="ready_to_apply">'
+                '<input type="hidden" name="action" value="combine_print">'
+                '<button class="primary" type="submit">Combine all for printing (PDF)</button>'
+                '</form>'
+                '</div></div>'
+            )
+        else:
+            artifact_block = (
+                '<p class="sub">No tailored documents saved yet. Open the job page and use '
+                '“Tailor CV + cover letter”.</p>'
+            )
+        apply_mode = str(_value(row, "apply_mode", "") or "online")
+        apply_chip = (
+            f'<span class="chip warn">{_e(apply_mode)}</span>' if apply_mode != "online" else ""
+        )
+        deep = telegram_deep_link(
+            link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0))
+        )
+        open_href = deep or link or ""
+        link_cell = (
+            f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>'
+            if link else "(no stored link)"
+        )
+        if open_href:
+            open_telegram = (
+                f'<a class="btn primary" id="act-open" href="{_e(open_href)}">'
+                f'Open in Telegram (o)</a>'
+            )
+        else:
+            open_telegram = (
+                '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">'
+                'No Telegram link</span>'
+            )
+        telegram_web = (
+            f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
+            if link and deep else ""
+        )
+        apply_this = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            '<input type="hidden" name="action" value="apply_this_job">'
+            '<button class="primary" type="submit">Apply this job</button>'
+            '</form>'
+        )
+        mark_online = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            '<button name="action" value="set_online">Mark as online application</button>'
+            '</form>'
+            if apply_mode == "in_person" else ""
+        )
+        mark_in_person = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            '<button name="action" value="set_in_person" kind="accent">Mark as in-person application</button>'
+            '</form>'
+            if apply_mode != "in_person" else ""
+        )
+        archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
+        cards.append(f'''
+<article class="card ready-to-apply-card" data-job-id="{_e(row_id)}">
+  <div class="row job-heading">
+    <span class="channel">{_e(_value(row, "chat_title"))}</span>
+    {apply_chip}{archived_chip}
+    <strong style="margin-left:6px">{_e(title)}</strong>
+  </div>
+  <dl class="meta" style="margin-top:8px">
+    <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
+    <dt>posted</dt><dd>{_e(_day(_value(row, "message_date")) or "unknown")}</dd>
+    <dt>telegram</dt><dd>{link_cell}</dd>
+  </dl>
+  {artifact_block}
+  <div class="row" style="margin-top:10px">
+    {apply_this}
+    {open_telegram}
+    {telegram_web}
+    <a class="btn" href="{_e(job_page)}">Job page</a>
+    {mark_online}
+    {mark_in_person}
+  </div>
+</article>''')
+
+    if cards:
+        content = "".join(cards)
+    else:
+        content = (
+            '<div class="empty"><p>No jobs ready to apply yet.</p>'
+            '<p class="sub">Tailor a job first (open it from Active and run '
+            '“Tailor CV + cover letter”). Jobs whose tailored files already exist '
+            'appear here, ready to apply without re-tailoring.</p>'
+            f'<p><a class="btn primary" href="{_e(back_to_active)}">Back to Active</a></p></div>'
+        )
+    body = f'''
+<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>
+{notice}
+<section class="card">
+  <h2>Ready to apply</h2>
+  <p class="sub">{len(rows)} job(s) already have tailored documents generated and are ready to apply.
+  Use “Apply this job” to prepare (not send) the application, or open the documents to review them first.</p>
+</section>
+{content}
+'''
+    return _layout(
+        "Ready to apply · JobSaver",
+        body,
+        token=token,
+        counts=counts,
+        in_person_count=in_person_count,
+        ready_to_apply_count=ready_to_apply_count,
     )
 
 
@@ -3777,6 +3979,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._review(params, token)
             elif method == "GET" and path == "/in-person":
                 self._in_person(params, token)
+            elif method == "GET" and path == "/ready-to-apply":
+                self._ready_to_apply(params, token)
             elif method == "GET" and path == "/tailor-models":
                 self._tailor_models(params, token)
             elif method == "POST" and path == "/tailor-models/action":
@@ -4228,6 +4432,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count = store.count_focus()
             focus_due_count = store.count_focus_due(today)
             in_person_count = store.count_in_person()
+            # Candidates for the ready-to-apply tab: active, non-in-person jobs.
+            candidate_rows = list(store.review_jobs(archived=False))
+        # The tab counts only jobs whose tailored artifacts still exist on disk.
+        state = pipeline.load_state()
+        ready_to_apply_count = sum(
+            1
+            for item in candidate_rows
+            if _existing_artifacts(state.get(pipeline.state_key(item), {}))
+        )
         row, index = (None, 0) if paused else self._pick(rows, wanted_id)
         entry: Mapping[str, Any] = {}
         posting = ""
@@ -4277,6 +4490,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_due_count=focus_due_count,
             similar_count=similar_count,
             in_person_count=in_person_count,
+            ready_to_apply_count=ready_to_apply_count,
             message=message,
             undo_id=undo_id,
             paused=paused,
@@ -4376,6 +4590,33 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count=focus_count,
             focus_due_count=focus_due_count,
             in_person_count=in_person_count,
+        )
+        self._send(200, body)
+
+    def _ready_to_apply(self, params: Mapping[str, str], token: str) -> None:
+        today = datetime.now(self.server.config.scan.tz).date().isoformat()
+        with self._store() as store:
+            rows = list(store.ready_to_apply_jobs())
+            # Keep only jobs whose tailored artifacts still exist on disk.
+            rows = [row for row in rows if _existing_artifacts(pipeline.entry_for(pipeline.state_key(row)))]
+            total_saved = store.count_saved()
+            total_archived = store.count_archived()
+            total_trashed = store.count_trashed()
+            focus_count = store.count_focus()
+            focus_due_count = store.count_focus_due(today)
+            in_person_count = store.count_in_person()
+            ready_to_apply_count = len(rows)
+        body = render_ready_to_apply(
+            token=token,
+            rows=rows,
+            message=params.get("msg", ""),
+            total_saved=total_saved,
+            total_archived=total_archived,
+            total_trashed=total_trashed,
+            focus_count=focus_count,
+            focus_due_count=focus_due_count,
+            in_person_count=in_person_count,
+            ready_to_apply_count=ready_to_apply_count,
         )
         self._send(200, body)
 
@@ -4882,6 +5123,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             )
             if form.get("return_view") == "in_person":
                 destination = _in_person_query(token)
+            elif form.get("return_view") == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
             else:
                 # In-person jobs leave the active review, so go to the next
                 # card instead of falling back to the first one.
@@ -5583,6 +5826,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         view = form.get("view", "")
         if form.get("return_view") == "in_person":
             destination = _in_person_query(token)
+        elif form.get("return_view") == "ready_to_apply":
+            destination = _ready_to_apply_query(token)
         elif view in {"active", "archive", "trash", "focus", "similar"}:
             destination = _review_query(
                 token,

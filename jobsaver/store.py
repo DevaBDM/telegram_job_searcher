@@ -560,6 +560,41 @@ class Store:
         ).fetchone()
         return int(row["n"]) if row else 0
 
+    def ready_to_apply_jobs(self) -> list[sqlite3.Row]:
+        """Active jobs (not archived, not trashed, not in-person) that still
+        exist in the review flow.  Tailored-artifact filtering is applied by
+        the caller using ``pipeline`` state, since artifacts live in the state
+        file rather than the database.
+        """
+        return list(
+            self._conn.execute(
+                "SELECT saved_messages.*, scan_audit.text AS post_text "
+                "FROM saved_messages LEFT JOIN scan_audit "
+                "ON scan_audit.chat_id=saved_messages.chat_id "
+                "AND scan_audit.message_id=saved_messages.message_id "
+                "WHERE saved_messages.archived_at IS NULL "
+                "AND saved_messages.deleted_at IS NULL "
+                "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
+                "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person') "
+                "ORDER BY CASE WHEN saved_messages.deadline IS NULL "
+                "OR saved_messages.deadline = '' THEN 1 ELSE 0 END, "
+                "saved_messages.deadline, "
+                f"{_MATCHED_COUNT} DESC, "
+                "CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END, "
+                "saved_messages.match_score DESC, "
+                "saved_messages.message_date DESC, saved_messages.id DESC"
+            )
+        )
+
+    def count_ready_to_apply(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages "
+            "WHERE archived_at IS NULL AND deleted_at IS NULL "
+            "AND score_hidden = 0 AND rules_hidden = 0 "
+            "AND (apply_mode IS NULL OR apply_mode <> 'in_person')"
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
     def saved_rows_by_ids(self, ids: list[int] | tuple[int, ...]) -> list[sqlite3.Row]:
         """Look up several saved posts by database id (for similar groups)."""
         clean: list[int] = []
