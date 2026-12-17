@@ -2256,6 +2256,15 @@ def render_review(
           <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>
         </div>
       </section>
+      <section class="posting-action-group research-group">
+        <span class="posting-group-label">Research</span>
+        <div class="posting-action-buttons">
+          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>
+        </div>
+      </section>
+    </div>
+  </form>
+  <div class="posting-action-groups">
       <section class="posting-action-group">
         <span class="posting-group-label">Apply</span>
         <div class="posting-action-buttons">
@@ -2280,14 +2289,7 @@ def render_review(
         </div>
       </section>
       {'<section class="posting-action-group"><span class="posting-group-label">Application note</span><div class="posting-action-buttons"><span class="apply-message">{_e(apply_message)}</span></div></section>' if apply_message else ''}
-      <section class="posting-action-group research-group">
-        <span class="posting-group-label">Research</span>
-        <div class="posting-action-buttons">
-          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>
-        </div>
-      </section>
-    </div>
-  </form>
+  </div>
 </div>
 
 {artifacts}
