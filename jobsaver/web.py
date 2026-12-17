@@ -2377,6 +2377,13 @@ def render_in_person(
                 '<input type="hidden" name="view" value="in_person">'
                 '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
                 '</form>'
+                f'<form method="post" action="/job/{_e(row_id)}/action">'
+                f'{_token_input(token)}'
+                '<input type="hidden" name="return_view" value="in_person">'
+                '<input type="hidden" name="view" value="in_person">'
+                '<input type="hidden" name="action" value="combine_print">'
+                '<button class="primary" type="submit">Combine all for printing (PDF)</button>'
+                '</form>'
                 '</div></div>'
             )
         else:
@@ -4756,6 +4763,52 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     deadline=deadline, row_id=target,
                 )
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action == "combine_print":
+            # In-person page: prepare Desktop/tailored copies and combine
+            # cover letter + CV (+ credentials) into one print-ready PDF named
+            # with the job's role and organization.
+            key = pipeline.state_key(row)
+            entry = pipeline.entry_for(key)
+            posting = _posting_text(
+                row, entry, self.server.last_postings.get(int(row["id"]), "")
+            ).strip()
+            try:
+                copied, target_dir = pipeline.copy_job_pdfs_to_desktop(
+                    entry.get("artifacts") or []
+                )
+            except Exception:
+                copied, target_dir = [], ""
+            copied_by_name = {Path(p).name.casefold(): p for p in copied}
+            cv_path = copied_by_name.get("cv_dawit_berhan.pdf", "")
+            letter_path = copied_by_name.get("cover_letter_dawit_berhan.pdf", "")
+            if not cv_path or not letter_path:
+                self._json(400, {
+                    "ok": False,
+                    "error": "Not tailored yet — CV and cover letter PDFs were not found. Run Tailor for this job first.",
+                })
+                return
+            credentials_path = _find_credentials_pdf(target_dir)
+            ordered = [letter_path, cv_path]
+            if credentials_path:
+                ordered.append(credentials_path)
+            role, organization = pipeline.application_identity(
+                entry.get("artifacts") or [], posting
+            )
+            stem = (
+                f"{pipeline._filename_part(role)} — "
+                f"{pipeline._filename_part(organization)}"
+            )
+            out_path = Path(target_dir) / f"{stem}.pdf"
+            if not _combine_pdfs(ordered, out_path):
+                self._json(400, {
+                    "ok": False,
+                    "error": "Could not combine the PDFs — is pdfunite installed and on PATH?",
+                })
+                return
+            note = "" if credentials_path else " Credentials PDF was not found, so it was left out."
+            msg = f"Saved combined PDF: {out_path}{note}"
+            self._json(200, {"ok": True, "msg": msg})
             return
         if action == "apply_identify":
             key = pipeline.state_key(row)

@@ -638,6 +638,8 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('href="tg://resolve?domain=alpha&amp;post=2"', page)
         self.assertIn('href="/job/9?t=test"', page)
         self.assertIn("Job page", page)
+        self.assertIn("Combine all for printing (PDF)", page)
+        self.assertIn('name="action" value="combine_print"', page)
 
     def test_layout_has_clean_all_and_in_person_link_everywhere(self):
         page = web._layout("x", "<p>y</p>", token="test").decode()
@@ -1829,6 +1831,90 @@ class TrashSimilarUndoTests(TempWork):
         self.assertIn("Undo trash (u)", page)
         self.assertNotIn('name="undo_ids"', page)
         self.assertIn('action="/job/7/action"', page)
+
+
+class CombinePrintPdfTests(unittest.TestCase):
+    """In-person jobs can combine cover letter, CV and credentials for printing."""
+
+    class FakeHandler:
+        def __init__(self, row):
+            self.row = row
+            self.code = None
+            self.payload = None
+            self.server = SimpleNamespace(last_postings={})
+
+        def _row(self, row_id):
+            return self.row if str(row_id) == "5" else None
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+    def test_combine_print_saves_role_and_org_named_pdf_in_correct_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vault = root / "vault"
+            cv_dir = vault / "CV" / "specific"
+            letter_dir = vault / "CoverLetters" / "specific"
+            cv_dir.mkdir(parents=True)
+            letter_dir.mkdir(parents=True)
+            stem = "Product Data Assistant — Urael"
+            cv_tex = cv_dir / f"{stem}.tex"
+            cv_pdf = cv_dir / f"{stem}.pdf"
+            letter_tex = letter_dir / f"{stem} (PDF letter).tex"
+            letter_pdf = letter_dir / f"{stem} (PDF letter).pdf"
+            cv_tex.write_text(f"%% TARGET: Product Data Assistant - Urael\n", encoding="utf-8")
+            letter_tex.write_text("cover letter", encoding="utf-8")
+            cv_pdf.write_bytes(b"%PDF-cv")
+            letter_pdf.write_bytes(b"%PDF-letter")
+            artifacts = [
+                letter_tex.relative_to(vault).as_posix(),
+                letter_pdf.relative_to(vault).as_posix(),
+                cv_tex.relative_to(vault).as_posix(),
+                cv_pdf.relative_to(vault).as_posix(),
+            ]
+            tailored = root / "Desktop" / "tailored"
+            tailored.mkdir(parents=True)
+            credentials = tailored / "Credentials_Dawit_Berhan.pdf"
+            credentials.write_bytes(b"%PDF-credentials")
+
+            captured = {}
+
+            def fake_combine(paths, out_path):
+                captured["paths"] = [Path(p).name for p in paths]
+                captured["out"] = Path(out_path)
+                Path(out_path).write_bytes(b"%PDF-combined")
+                return True
+
+            row = {"id": 5, "chat_id": -1, "message_id": 2}
+            fake = self.FakeHandler(row)
+            with patch.object(pipeline, "VAULT_ROOT", vault), patch.object(
+                pipeline, "entry_for", return_value={"artifacts": artifacts}
+            ), patch.object(pipeline.Path, "home", return_value=root), patch.object(
+                web, "_combine_pdfs", side_effect=fake_combine
+            ):
+                web.ReviewHandler._action(
+                    fake,
+                    "/job/5/action",
+                    {
+                        "view": "in_person", "return_view": "in_person",
+                        "action": "combine_print",
+                    },
+                    "tok",
+                )
+            self.assertEqual(fake.code, 200)
+            self.assertTrue(fake.payload["ok"])
+            self.assertEqual(
+                captured["paths"],
+                [
+                    "cover_letter_dawit_berhan.pdf",
+                    "cv_dawit_berhan.pdf",
+                    "Credentials_Dawit_Berhan.pdf",
+                ],
+            )
+            self.assertEqual(captured["out"].name, f"{stem}.pdf")
+            self.assertEqual(captured["out"].parent, tailored)
+            self.assertTrue(captured["out"].is_file())
+            self.assertIn(str(captured["out"]), fake.payload["msg"])
 
 
 if __name__ == "__main__":

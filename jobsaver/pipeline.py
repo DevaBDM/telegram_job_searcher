@@ -584,6 +584,30 @@ def _identity_from_generated_files(paths: Sequence[Path]) -> tuple[str, str]:
     return role, organization
 
 
+def application_identity(artifacts: Sequence[str], posting: str = "") -> tuple[str, str]:
+    """Best role and organization for naming a job's application files.
+
+    Prefers the tailored generated documents (their TARGET line or
+    cover-letter opening), falling back to the saved posting's heuristic
+    identity when the documents don't reveal both values.  Never calls a model
+    and never raises.
+    """
+    resolved: list[Path] = []
+    for item in artifacts:
+        source = Path(str(item)).expanduser()
+        if not source.is_absolute():
+            source = VAULT_ROOT / source
+        resolved.append(source)
+    role, organization = _identity_from_generated_files(resolved)
+    if (not role or _is_unknown_role(role) or not organization or _is_unknown_org(organization)) and posting.strip():
+        fallback_role, fallback_org = _fallback_application_identity(posting)
+        if (not role or _is_unknown_role(role)) and not _is_unknown_role(fallback_role):
+            role = fallback_role
+        if (not organization or _is_unknown_org(organization)) and not _is_unknown_org(fallback_org):
+            organization = fallback_org
+    return role or "Unknown role", organization or "Unknown organization"
+
+
 def archive_tailored_outputs(
     posting: str,
     changed: Sequence[str],
