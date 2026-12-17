@@ -625,18 +625,31 @@ class Store:
         ).fetchone()
         return int(row["n"]) if row else 0
 
-    def trash_jobs(self) -> list[sqlite3.Row]:
-        """Trashed posts, newest deletion first, with their original metadata."""
-        return list(
-            self._conn.execute(
-                "SELECT saved_messages.*, scan_audit.text AS post_text "
-                "FROM saved_messages LEFT JOIN scan_audit "
-                "ON scan_audit.chat_id=saved_messages.chat_id "
-                "AND scan_audit.message_id=saved_messages.message_id "
-                "WHERE saved_messages.deleted_at IS NOT NULL "
-                "ORDER BY saved_messages.deleted_at DESC, saved_messages.id DESC"
-            )
+    def trash_jobs(
+        self, limit: int | None = None, offset: int | None = None
+    ) -> list[sqlite3.Row]:
+        """Trashed posts, newest deletion first, with their original metadata.
+
+        When ``limit`` is given, only that many rows are returned, starting at
+        ``offset``.  This keeps large trash queues from loading every row at
+        once.
+        """
+        query = (
+            "SELECT saved_messages.*, scan_audit.text AS post_text "
+            "FROM saved_messages LEFT JOIN scan_audit "
+            "ON scan_audit.chat_id=saved_messages.chat_id "
+            "AND scan_audit.message_id=saved_messages.message_id "
+            "WHERE saved_messages.deleted_at IS NOT NULL "
+            "ORDER BY saved_messages.deleted_at DESC, saved_messages.id DESC"
         )
+        params: list[Any] = []
+        if limit is not None:
+            query += " LIMIT ?"
+            params.append(int(limit))
+        if offset is not None:
+            query += " OFFSET ?"
+            params.append(int(offset))
+        return list(self._conn.execute(query, params))
 
     def review_jobs(
         self,

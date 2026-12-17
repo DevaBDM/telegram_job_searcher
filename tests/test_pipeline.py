@@ -2008,6 +2008,109 @@ class TrashSimilarUndoTests(TempWork):
                 self.assertEqual(store.count_trashed(), 0)
                 self.assertEqual(store.count_saved(), 2)
 
+
+class TrashPaginationTests(TempWork):
+    """Trash queue should window results instead of loading everything at once."""
+
+    def test_trash_jobs_limits_and_offsets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                for index in range(1, 12):
+                    store.record_saved(
+                        chat_id=-1, chat_title="Alpha", message_id=index,
+                        message_date=None, matched=[], mode="copy", link=None,
+                    )
+                # Mark all as trashed directly in the database
+                store._conn.execute(
+                    "UPDATE saved_messages SET deleted_at = '2026-12-01T00:00:00'"
+                )
+                store._conn.commit()
+                # First page of 5
+                first = store.trash_jobs(limit=5, offset=0)
+                self.assertEqual(len(first), 5)
+                # Second page of 5
+                second = store.trash_jobs(limit=5, offset=5)
+                self.assertEqual(len(second), 5)
+                # Third page has only 1 (offset 10 of 11 items)
+                third = store.trash_jobs(limit=5, offset=10)
+                self.assertEqual(len(third), 1)
+                # No limit returns all
+                all_rows = store.trash_jobs()
+                self.assertEqual(len(all_rows), 11)
+                # Ordering: newest deletion first, then id desc
+                ids = [int(r["id"]) for r in all_rows]
+                self.assertEqual(ids, sorted(ids, reverse=True))
+
+    def test_render_review_trash_shows_pagination(self):
+        row = {"id": 1, "chat_id": -1, "message_id": 1, "chat_title": "Alpha",
+               "deadline": None, "message_date": None, "matched": [],
+               "apply_mode": None, "_similar_ids": [1]}
+        page = web.render_review(
+            row,
+            token="tok",
+            view="trash",
+            query="",
+            channel="",
+            deadline="",
+            today="2026-12-01",
+            index=1,
+            total=1,
+            upcoming=[],
+            previous_id=None,
+            jobs=[],
+            entry={},
+            posting="",
+            telegram_text="",
+            telegram_text_status="done",
+            telegram_text_url="",
+            auto_open=False,
+            channels=[],
+            total_saved=0,
+            total_archived=0,
+            total_trashed=1200,
+            page=2,
+            page_size=500,
+            total_pages=3,
+        ).decode("utf-8")
+        self.assertIn("Page 2 of 3", page)
+        self.assertIn("1200 trashed total", page)
+        self.assertIn("Prev page", page)
+        self.assertIn("Next page", page)
+
+    def test_render_review_trash_hides_pagination_when_one_page(self):
+        row = {"id": 1, "chat_id": -1, "message_id": 1, "chat_title": "Alpha",
+               "deadline": None, "message_date": None, "matched": [],
+               "apply_mode": None, "_similar_ids": [1]}
+        page = web.render_review(
+            row,
+            token="tok",
+            view="trash",
+            query="",
+            channel="",
+            deadline="",
+            today="2026-12-01",
+            index=1,
+            total=1,
+            upcoming=[],
+            previous_id=None,
+            jobs=[],
+            entry={},
+            posting="",
+            telegram_text="",
+            telegram_text_status="done",
+            telegram_text_url="",
+            auto_open=False,
+            channels=[],
+            total_saved=0,
+            total_archived=0,
+            total_trashed=100,
+            page=1,
+            page_size=500,
+            total_pages=1,
+        ).decode("utf-8")
+        self.assertNotIn("Page 1 of 1", page)
+
     def test_render_review_undoes_a_group_in_one_button(self):
         page = web.render_review(
             None,

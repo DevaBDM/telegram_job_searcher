@@ -1393,6 +1393,8 @@ def _review_query(
     row_id: Any = None,
     open_next: bool = False,
     done: bool = False,
+    page: int | None = None,
+    page_size: int | None = None,
 ) -> str:
     params: dict[str, Any] = {"t": token, "view": view}
     if query:
@@ -1409,6 +1411,10 @@ def _review_query(
         params["open"] = "1"
     if done:
         params["done"] = "1"
+    if page and page > 1:
+        params["page"] = str(page)
+    if page_size and page_size != 500:
+        params["page_size"] = str(page_size)
     return "/?" + urlencode(params)
 
 
@@ -1736,6 +1742,9 @@ def render_review(
     similar_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    page: int = 1,
+    page_size: int = 500,
+    total_pages: int = 1,
     error: str = "",
     paused: bool = False,
     has_posting: bool = False,
@@ -2261,6 +2270,32 @@ def render_review(
         f'<span class="sub"> {len(jobs)} jobs · select one to review</span>'
         f'<ul class="queue">{"".join(job_items)}</ul></aside>'
     )
+    # Pagination controls for large queues (trash especially).
+    pagination = ""
+    if view == "trash" and total_pages > 1:
+        page = max(1, min(page, total_pages))
+        prev_page = page - 1 if page > 1 else None
+        next_page = page + 1 if page < total_pages else None
+        def _page_href(p: int) -> str:
+            return _review_query(
+                token, view=view, query=query, channel=channel,
+                deadline=deadline, include_tailored=include_tailored, page=p,
+            )
+        prev_html = (
+            f'<a class="btn" href="{_e(_page_href(prev_page))}">← Prev page</a>'
+            if prev_page else
+            '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">← Prev page</span>'
+        )
+        next_html = (
+            f'<a class="btn" href="{_e(_page_href(next_page))}">Next page →</a>'
+            if next_page else
+            '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">Next page →</span>'
+        )
+        pagination = (
+            f'<div class="card" style="margin-top:12px"><span class="sub">'
+            f'Page {page} of {total_pages} · {total_trashed} trashed total'
+            f'</span><div style="margin-top:8px">{prev_html} {next_html}</div></div>'
+        )
     body = f"""
 <div class="review-layout"><section>
 <nav class="view-tabs" aria-label="Job lists">{tabs}
@@ -2385,7 +2420,7 @@ def render_review(
 
 {artifacts}
 {upcoming_html}
-</section>{sidebar}</div>
+</section>{sidebar}{pagination}</div>
 """
     return _layout(
         f"[{index}/{total}] {_value(row, 'chat_title')} · JobSaver",
@@ -4304,13 +4339,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self, view: str, query: str, channel: str, deadline: str = "",
         selected_id: str = "", include_tailored: bool = False,
         include_in_person: bool = False,
+        page: int = 1, page_size: int = 500,
     ) -> tuple[list[Any], int, int, int, int]:
         with self._store() as store:
             active_rows = list(store.review_jobs(
                 archived=False, include_in_person=include_in_person,
             ))
             if view == "trash":
-                rows = list(store.trash_jobs())
+                # Window the trash queue so very large trash folders don't
+                # load every row at once.
+                offset = (max(page, 1) - 1) * max(page_size, 1)
+                rows = list(store.trash_jobs(limit=page_size, offset=offset))
             elif view == "focus":
                 rows = list(store.focus_jobs())
             elif view == "archive":
@@ -4442,16 +4481,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
         paused: bool = False,
         include_tailored: bool = False,
         include_in_person: bool = False,
+        page: int = 1,
+        page_size: int = 500,
     ) -> None:
         rows, total_saved, total_archived, total_trashed, similar_count = self._queue(
             view, query, channel, deadline, selected_id=wanted_id,
             include_tailored=include_tailored,
             include_in_person=include_in_person,
+            page=page, page_size=page_size,
         )
         sidebar_view = "active" if view == "similar" else view
         sidebar_rows, *_ = self._queue(
             sidebar_view, query, channel, deadline,
             include_tailored=include_tailored,
+            page=page, page_size=page_size,
         )
         today = datetime.now(self.server.config.scan.tz).date().isoformat()
         with self._store() as store:
@@ -4517,6 +4560,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             similar_count=similar_count,
             in_person_count=in_person_count,
             ready_to_apply_count=ready_to_apply_count,
+            page=page,
+            page_size=page_size,
+            total_pages=max(1, (total_trashed + max(page_size, 1) - 1) // max(page_size, 1)) if view == "trash" else 1,
             message=message,
             undo_id=undo_id,
             paused=paused,
@@ -4595,6 +4641,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 _value(target, "apply_mode", "") or ""
             ) == "in_person":
                 include_in_person = True
+        try:
+            page = int(params.get("page", "1") or "1")
+        except ValueError:
+            page = 1
+        try:
+            page_size = int(params.get("page_size", "500") or "500")
+        except ValueError:
+            page_size = 500
         self._review_page(
             token,
             view=view,
@@ -4608,6 +4662,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             paused=params.get("done") == "1",
             include_tailored=include_tailored,
             include_in_person=include_in_person,
+            page=page,
+            page_size=page_size,
         )
 
     def _in_person(self, params: Mapping[str, str], token: str) -> None:
@@ -4937,6 +4993,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
         # though Active hides in-person jobs by default.
         if view == "active" and str(_value(row, "apply_mode", "") or "") == "in_person":
             include_in_person = True
+        try:
+            page = int(params.get("page", "1") or "1")
+        except ValueError:
+            page = 1
+        try:
+            page_size = int(params.get("page_size", "500") or "500")
+        except ValueError:
+            page_size = 500
         self._review_page(
             token,
             view=view,
@@ -4948,6 +5012,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             message=params.get("msg", ""),
             include_tailored=include_tailored,
             include_in_person=include_in_person,
+            page=page,
+            page_size=page_size,
         )
 
     # -------------------------------------------------------------- apply type
