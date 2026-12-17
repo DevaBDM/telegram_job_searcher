@@ -3451,6 +3451,10 @@ class _Run:
         # Similar-post ids in the same group as this job; used to archive the
         # whole group when the job is marked applied.
         self.similar_ids: list[int] = []
+        # Which task queue this run belongs to: "tailor" (cloud models) or
+        # "note" (local models).  Tailor and note runs use separate queues so a
+        # long tailoring job never blocks a quick job-note run.
+        self.queue_type: str = ""
         # The live subprocess.Popen while this run is executing; set by the
         # agent thread so the cancel endpoint can terminate it.
         self.process: Any = None
@@ -3494,6 +3498,7 @@ class _Run:
                 "run_status": self.run_status,
                 "applied_date": self.applied_date,
                 "similar_ids": list(self.similar_ids),
+                "queue_type": self.queue_type,
             }
 
 
@@ -3930,8 +3935,13 @@ class ReviewServer(ThreadingHTTPServer):
         self.config = config
         self.token = token
         self.runs: dict[str, _Run] = {}
-        self.write_queue: list[str] = []
-        self.active_write_run: str | None = None
+        # Two separate task queues so tailor (cloud models) and note (local
+        # models) runs never block each other.  A long tailoring run never
+        # holds up a quick job-note run.
+        self.tailor_queue: list[str] = []
+        self.note_queue: list[str] = []
+        self.active_tailor_run: str | None = None
+        self.active_note_run: str | None = None
         self.last_postings: dict[int, str] = {}
         self.runs_lock = threading.Lock()
         self.analysis_lock = threading.Lock()
@@ -3941,27 +3951,32 @@ class ReviewServer(ThreadingHTTPServer):
         self.telegram_text_lock = threading.Lock()
 
 
-def _promote_write_queue_locked(
-    server: ReviewServer,
+def _promote_queue_locked(
+    server: ReviewServer, queue_type: str,
 ) -> tuple[_Run, Mapping[str, Any]] | None:
-    """Claim the next queued write task when no writer is running."""
-    if server.active_write_run:
-        for position, run_id in enumerate(server.write_queue, 1):
+    """Claim the next queued task for ``queue_type`` when none is running."""
+    queue = server.tailor_queue if queue_type == "tailor" else server.note_queue
+    active = server.active_tailor_run if queue_type == "tailor" else server.active_note_run
+    if active:
+        for position, run_id in enumerate(queue, 1):
             run = server.runs.get(run_id)
             if run is not None:
                 run.queue_position = position + 1
                 run.status = "queued"
         return None
-    while server.write_queue:
-        run_id = server.write_queue.pop(0)
+    while queue:
+        run_id = queue.pop(0)
         run = server.runs.get(run_id)
         if run is None or run.task is None:
             continue
-        server.active_write_run = run_id
+        if queue_type == "tailor":
+            server.active_tailor_run = run_id
+        else:
+            server.active_note_run = run_id
         run.queue_position = 0
         run.started = time.monotonic()
         run.status = "running"
-        for position, pending_id in enumerate(server.write_queue, 1):
+        for position, pending_id in enumerate(queue, 1):
             pending = server.runs.get(pending_id)
             if pending is not None:
                 pending.queue_position = position + 1
@@ -3994,9 +4009,14 @@ def _run_queued_agent(
         )
     finally:
         with server.runs_lock:
-            if server.active_write_run == run.id:
-                server.active_write_run = None
-            next_task = _promote_write_queue_locked(server)
+            queue_type = run.queue_type or ("tailor" if run.action in {"tailor", "letter"} else "note")
+            if queue_type == "tailor":
+                if server.active_tailor_run == run.id:
+                    server.active_tailor_run = None
+            else:
+                if server.active_note_run == run.id:
+                    server.active_note_run = None
+            next_task = _promote_queue_locked(server, queue_type)
         if next_task is not None:
             _start_queued_agent(server, *next_task)
 
@@ -4175,6 +4195,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
         letter_structure: str = "", similar_ids: list[int] | None = None,
         gen_email_letter: bool = True, gen_pdf_letter: bool = True, gen_cv: bool = True,
     ) -> None:
+        # Tailor/letter runs use cloud models; note runs use local models.
+        # They live in separate queues so a long tailoring job never blocks a
+        # quick job-note run.
+        if action in {"tailor", "letter"}:
+            run.queue_type = "tailor"
+        else:
+            run.queue_type = "note"
         run.task = {
             "row": dict(row) if row is not None else None,
             "posting": posting,
@@ -4186,6 +4213,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "gen_email_letter": gen_email_letter,
             "gen_pdf_letter": gen_pdf_letter,
             "gen_cv": gen_cv,
+            "queue_type": run.queue_type,
         }
         run.action = action
         run.posting = posting
@@ -4197,8 +4225,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.gen_cv = gen_cv
         with self.server.runs_lock:
             self.server.runs[run.id] = run
-            self.server.write_queue.append(run.id)
-            next_task = _promote_write_queue_locked(self.server)
+            if run.queue_type == "tailor":
+                self.server.tailor_queue.append(run.id)
+            else:
+                self.server.note_queue.append(run.id)
+            next_task = _promote_queue_locked(self.server, run.queue_type)
         if next_task is not None:
             _start_queued_agent(self.server, *next_task)
 
@@ -4216,11 +4247,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             run.cancelled = True
             run.status = "cancelled"
             # Remove from queue if it hasn't started yet.
-            if run_id in self.server.write_queue:
-                self.server.write_queue.remove(run_id)
+            queue_type = run.queue_type or ("tailor" if run.action in {"tailor", "letter"} else "note")
+            queue = self.server.tailor_queue if queue_type == "tailor" else self.server.note_queue
+            if run_id in queue:
+                queue.remove(run_id)
             # Keep a handle on the live process so we can terminate it.
             proc = run.process
-            next_task = _promote_write_queue_locked(self.server)
+            next_task = _promote_queue_locked(self.server, queue_type)
         # Terminate the live process outside the lock.
         if proc is not None:
             try:
