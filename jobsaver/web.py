@@ -1007,8 +1007,32 @@ def _no_deadline_query(query: str) -> bool:
     }
 
 
-def _filter_rows(rows: list[Any], *, query: str, channel: str, deadline: str = "") -> list[Any]:
+def _tailored_keys(rows: list[Any]) -> set[str]:
+    """State keys of jobs that already have tailored files on disk."""
+    state = pipeline.load_state()
+    keys: set[str] = set()
+    for row in rows:
+        key = pipeline.state_key(row)
+        entry = state.get(key)
+        if entry and _existing_artifacts(entry):
+            keys.add(key)
+    return keys
+
+
+def _filter_rows(
+    rows: list[Any],
+    *,
+    query: str,
+    channel: str,
+    deadline: str = "",
+    include_tailored: bool = False,
+    tailored_keys: set[str] | None = None,
+) -> list[Any]:
     filtered = list(rows)
+    if tailored_keys and not include_tailored:
+        filtered = [
+            r for r in filtered if pipeline.state_key(r) not in tailored_keys
+        ]
     if deadline:
         if _is_no_deadline(deadline):
             filtered = [
@@ -1364,6 +1388,7 @@ def _review_query(
     query: str = "",
     channel: str = "",
     deadline: str = "",
+    include_tailored: bool = False,
     row_id: Any = None,
     open_next: bool = False,
     done: bool = False,
@@ -1375,6 +1400,8 @@ def _review_query(
         params["channel"] = channel
     if deadline:
         params["deadline"] = deadline
+    if include_tailored:
+        params["include_tailored"] = "1"
     if row_id is not None:
         params["id"] = row_id
     if open_next:
@@ -1399,6 +1426,7 @@ def _view_tabs(
     query: str = "",
     channel: str = "",
     deadline: str = "",
+    include_tailored: bool = False,
     total_archived: int = 0,
     total_trashed: int = 0,
     focus_count: int = 0,
@@ -1412,14 +1440,16 @@ def _view_tabs(
     def tab(target_view: str, label: str) -> str:
         classes = active if view == target_view else normal
         href = _review_query(
-            token, view=target_view, query=query, channel=channel, deadline=deadline
+            token, view=target_view, query=query, channel=channel, deadline=deadline,
+            include_tailored=include_tailored,
         )
         return f'<a class="{classes}" href="{_e(href)}">{_e(label)}</a>'
 
     focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
     focus_class = active if view == "focus" or focus_due_count else normal
     focus_href = _review_query(
-        token, view="focus", query=query, channel=channel, deadline=deadline
+        token, view="focus", query=query, channel=channel, deadline=deadline,
+        include_tailored=include_tailored,
     )
     in_person_class = active if view == "in_person" else normal
     return " ".join(
@@ -1460,7 +1490,13 @@ def _posting_text(row: Mapping[str, Any], entry: Mapping[str, Any], last: str) -
     return ""
 
 
-def _filter_inputs(view: str, query: str, channel: str, deadline: str = "") -> str:
+def _filter_inputs(
+    view: str,
+    query: str,
+    channel: str,
+    deadline: str = "",
+    include_tailored: bool = False,
+) -> str:
     extra = ""
     if query:
         extra += f'<input type="hidden" name="q" value="{_e(query)}">'
@@ -1468,14 +1504,26 @@ def _filter_inputs(view: str, query: str, channel: str, deadline: str = "") -> s
         extra += f'<input type="hidden" name="channel" value="{_e(channel)}">'
     if deadline:
         extra += f'<input type="hidden" name="filter_deadline" value="{_e(deadline)}">'
+    if include_tailored:
+        extra += '<input type="hidden" name="filter_include_tailored" value="1">'
     return (
         f'<input type="hidden" name="view" value="{_e(view)}">'
         f"{extra}"
     )
 
 
-def _hidden_filters(token: str, view: str, query: str, channel: str, deadline: str = "") -> str:
-    return f"{_token_input(token)}{_filter_inputs(view, query, channel, deadline)}"
+def _hidden_filters(
+    token: str,
+    view: str,
+    query: str,
+    channel: str,
+    deadline: str = "",
+    include_tailored: bool = False,
+) -> str:
+    return (
+        f"{_token_input(token)}"
+        f"{_filter_inputs(view, query, channel, deadline, include_tailored)}"
+    )
 
 
 def _parse_undo_ids(raw: str) -> list[int]:
@@ -1495,6 +1543,7 @@ def _action_form(
     channel: str,
     deadline: str = "",
     *,
+    include_tailored: bool = False,
     action: str,
     label: str,
     button_id: str,
@@ -1510,7 +1559,7 @@ def _action_form(
     onsubmit = f' onsubmit="return confirm(\'{_e(confirm)}\')"' if confirm else ""
     return f"""
 <form method="post" action="/job/{_e(row_id)}/action"{form_attrs}{onsubmit}>
-  {_hidden_filters(token, view, query, channel, deadline)}
+  {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
   {hidden}
   <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
 </form>"""
@@ -1656,6 +1705,7 @@ def render_review(
     channel: str,
     deadline: str,
     today: str,
+    include_tailored: bool = False,
     index: int,
     total: int,
     upcoming: list[Any],
@@ -1701,10 +1751,29 @@ def render_review(
     deadline_value = "" if _is_no_deadline(deadline) else deadline
     next_deadline_control = (
         f'<a class="btn" title="Show jobs due the day after {_e(deadline)}" '
-        f'href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=next_deadline))}">'
+        f'href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=next_deadline, include_tailored=include_tailored))}">'
         'Next day →</a>'
         if next_deadline else
         '<span class="btn disabled" aria-disabled="true" title="Choose a deadline date first">Next day →</span>'
+    )
+    include_class = "btn active-filter" if include_tailored else "btn"
+    include_href = _review_query(
+        token, view=view, query=query, channel=channel, deadline=deadline,
+        include_tailored=not include_tailored,
+    )
+    include_title = (
+        "Hide jobs that already have tailored files again"
+        if include_tailored else
+        "Also show jobs that already have tailored files"
+    )
+    tailored_filter_group = (
+        '<div class="filter-group" aria-label="Tailored files filter">'
+        '<span class="filter-group-label">Tailored files</span>'
+        '<div class="filter-actions">'
+        f'<a class="{include_class}" aria-pressed="{"true" if include_tailored else "false"}" '
+        f'title="{_e(include_title)}" href="{_e(include_href)}">Include tailored</a>'
+        '</div></div>'
+        if view in {"active", "similar"} else ""
     )
     tabs = _view_tabs(
         token,
@@ -1712,6 +1781,7 @@ def render_review(
         query=query,
         channel=channel,
         deadline=deadline,
+        include_tailored=include_tailored,
         total_archived=total_archived,
         total_trashed=total_trashed,
         focus_count=focus_count,
@@ -1727,6 +1797,7 @@ def render_review(
     undo_control = (
         _action_form(
             undo_ids[0], token, view, query, channel, deadline,
+            include_tailored=include_tailored,
             action="undo_trash",
             label="Undo trash (u)" if len(undo_ids) == 1 else f"Undo trash of {len(undo_ids)} posts (u)",
             button_id="act-undo",
@@ -1739,6 +1810,7 @@ def render_review(
 <form class="search filter-form" method="get" action="/">
   {_token_input(token)}
   <input type="hidden" name="view" value="{_e(view)}">
+  {'<input type="hidden" name="include_tailored" value="1">' if include_tailored else ''}
   <div class="filter-primary">
     <label class="filter-field filter-keyword" for="job-search"><span>Search jobs</span>
       <input id="job-search" type="search" name="q" value="{_e(query)}" placeholder="Title, company, skill, or keyword">
@@ -1758,19 +1830,20 @@ def render_review(
     <div class="filter-group" aria-label="Quick deadline filters">
       <span class="filter-group-label">Quick deadline</span>
       <div class="filter-actions">
-        <a class="{today_class}" aria-current="{'date' if deadline == today else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today))}">Today</a>
-        <a class="{tomorrow_class}" aria-current="{'date' if deadline == tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=tomorrow))}">Tomorrow</a>
-        <a class="{after_tomorrow_class}" aria-current="{'date' if deadline == after_tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=after_tomorrow))}">After tomorrow</a>
-        <a class="{no_deadline_class}" aria-current="{'date' if _is_no_deadline(deadline) else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=NO_DEADLINE))}" title="Show jobs whose deadline is unknown">No deadline</a>
+        <a class="{today_class}" aria-current="{'date' if deadline == today else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=today, include_tailored=include_tailored))}">Today</a>
+        <a class="{tomorrow_class}" aria-current="{'date' if deadline == tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=tomorrow, include_tailored=include_tailored))}">Tomorrow</a>
+        <a class="{after_tomorrow_class}" aria-current="{'date' if deadline == after_tomorrow else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=after_tomorrow, include_tailored=include_tailored))}">After tomorrow</a>
+        <a class="{no_deadline_class}" aria-current="{'date' if _is_no_deadline(deadline) else 'false'}" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=NO_DEADLINE, include_tailored=include_tailored))}" title="Show jobs whose deadline is unknown">No deadline</a>
         {next_deadline_control}
       </div>
     </div>
+    {tailored_filter_group}
     <div class="filter-group" aria-label="Clear filters">
       <span class="filter-group-label">Clear</span>
       <div class="filter-actions">
-        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel))}">Deadline</a>
-        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel, deadline=deadline))}">Search</a>
-        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel))}">Both</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel, include_tailored=include_tailored))}">Deadline</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel, deadline=deadline, include_tailored=include_tailored))}">Search</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel, include_tailored=include_tailored))}">Both</a>
       </div>
     </div>
   </div>
@@ -1790,7 +1863,7 @@ def render_review(
 """
 
     if paused:
-        resume = _review_query(token, view=view, query=query, channel=channel, deadline=deadline)
+        resume = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored)
         note = message or "Review paused (q)."
         body = (
             f'<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>{search}{overdue_cleanup}'
@@ -1850,7 +1923,7 @@ def render_review(
     apply_mode = str(_value(row, "apply_mode", "") or "online")
     apply_chip = '<span class="chip warn">in person</span>' if apply_mode == "in_person" else ""
     apply_mode_control = "" if trashed else _action_form(
-        row_id, token, view, query, channel, deadline,
+        row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
         action="set_online" if apply_mode == "in_person" else "set_in_person",
         label="Mark as online application" if apply_mode == "in_person" else "Mark as in-person application",
         button_id="act-apply-mode", kind="accent",
@@ -1868,7 +1941,7 @@ def render_review(
         else ""
     )
     previous_href = (
-        _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=previous_id)
+        _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=previous_id)
         if previous_id is not None
         else "#"
     )
@@ -1879,31 +1952,31 @@ def render_review(
     )
     if trashed:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, action="restore_trash_open", label="Restore + open next", button_id="act-x", kind="success")
-            + _action_form(row_id, token, view, query, channel, deadline, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d", kind="success")
+            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash_open", label="Restore + open next", button_id="act-x", kind="success")
+            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d", kind="success")
         )
         archive_control = ""
     else:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
-            + _action_form(row_id, token, view, query, channel, deadline, action="delete", label="Trash this post only" if has_similars else "Trash (d)", button_id="act-d", kind="danger")
+            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
+            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete", label="Trash this post only" if has_similars else "Trash (d)", button_id="act-d", kind="danger")
         )
-        archive_control = _action_form(row_id, token, view, query, channel, deadline, action=archive_action, label=archive_label, button_id="act-z", kind="success")
+        archive_control = _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action=archive_action, label=archive_label, button_id="act-z", kind="success")
     focused = bool(_value(row, "focus_at", None))
     focus_control = "" if trashed else _action_form(
-        row_id, token, view, query, channel, deadline, action="toggle_focus",
+        row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="toggle_focus",
         label="Remove from Focus (f)" if focused else "Add to Focus (f)",
         button_id="act-focus", kind="accent",
     )
     similarity_control = ""
     if view == "similar":
         similarity_control = _action_form(
-            row_id, token, view, query, channel, deadline,
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
             action="keep_separate", label="Keep separate in Active", button_id="act-separate", kind="accent",
         )
     elif _value(row, "similarity_exempt"):
         similarity_control = _action_form(
-            row_id, token, view, query, channel, deadline,
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
             action="group_similar", label="Group similar posts again", button_id="act-separate", kind="accent",
         )
 
@@ -1911,25 +1984,25 @@ def render_review(
     if has_similars:
         if trashed:
             group_controls = _action_form(
-                row_id, token, view, query, channel, deadline,
+                row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
                 action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
                 button_id="act-restore-similar", kind="success",
             )
         else:
             group_controls = _action_form(
-                row_id, token, view, query, channel, deadline,
+                row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
                 action="trash_similar", label=f"Trash all similar ({len(similar_ids)}) (t)",
                 button_id="act-trash-similar", kind="danger",
             )
             if archived:
                 group_controls += _action_form(
-                    row_id, token, view, query, channel, deadline,
+                    row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
                     action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
                     button_id="act-restore-similar", kind="success",
                 )
             else:
                 group_controls += _action_form(
-                    row_id, token, view, query, channel, deadline,
+                    row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
                     action="archive_similar", label=f"Archive all similar ({len(similar_ids)})",
                     button_id="act-archive-similar", kind="success",
                 )
@@ -1958,12 +2031,12 @@ def render_review(
     <div class="action-buttons">
       <a class="btn primary" id="act-open" href="{_e(open_href)}">Open job (o / Enter)</a>
       {web_btn}
-      {_action_form(row_id, token, view, query, channel, deadline, action="next_open", label="Skip + open next (n)", button_id="act-n", kind="accent")}
+      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next_open", label="Skip + open next (n)", button_id="act-n", kind="accent")}
       {previous_button}
-      {_action_form(row_id, token, view, query, channel, deadline, action="next", label="Next (+)", button_id="act-gt")}
+      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next", label="Next (+)", button_id="act-gt")}
       <button type="button" id="act-s">Show text (s)</button>
       <button type="button" id="act-p">Paste a post (p)</button>
-      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, done=True))}">Quit (q)</a>
+      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, done=True))}">Quit (q)</a>
     </div>
   </section>
   {status_group}
@@ -2018,7 +2091,8 @@ def render_review(
         for item in upcoming[:8]:
             item_id = _value(item, "id")
             href = _review_query(
-                token, view=view, query=query, channel=channel, deadline=deadline, row_id=item_id
+                token, view=view, query=query, channel=channel, deadline=deadline,
+                include_tailored=include_tailored, row_id=item_id
             )
             items.append(
                 f'<li><a href="{_e(href)}">{_e(_value(item, "chat_title"))}</a>'
@@ -2036,14 +2110,14 @@ def render_review(
     if existing_artifacts:
         job_page = _review_query(
             token, view=view, query=query, channel=channel, deadline=deadline,
-            row_id=_value(row, "id"),
+            include_tailored=include_tailored, row_id=_value(row, "id"),
         )
         items = _artifact_action_items(
             existing_artifacts,
             token,
             f"/job/{_e(_value(row, 'id'))}/open-artifact",
             referer=job_page,
-            filters=_filter_inputs(view, query, channel, deadline),
+            filters=_filter_inputs(view, query, channel, deadline, include_tailored),
         )
         artifacts = (
             f'<div class="card"><strong>Last run produced</strong>'
@@ -2051,11 +2125,11 @@ def render_review(
             f'<div class="row" style="margin-top:8px">'
             f'<form method="post" action="/job/{_e(_value(row, "id"))}/clean-artifacts"'
             f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
-            f'{_hidden_filters(token, view, query, channel, deadline)}'
+            f'{_hidden_filters(token, view, query, channel, deadline, include_tailored)}'
             f'<button class="danger" type="submit">Clean this job\'s files</button>'
             f'</form>'
             f'<form method="post" action="/job/{_e(_value(row, "id"))}/move-to-desktop">'
-            f'{_hidden_filters(token, view, query, channel, deadline)}'
+            f'{_hidden_filters(token, view, query, channel, deadline, include_tailored)}'
             f'<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
             f'</form>'
             f'<span class="sub">Only this job. The header button clears every job.</span>'
@@ -2073,7 +2147,8 @@ def render_review(
         primary_view = "active" if view == "similar" else view
         primary_href = _review_query(
             token, view=primary_view, query=query, channel=channel,
-            deadline=deadline, row_id=_value(row, "_similar_to_id"),
+            deadline=deadline, include_tailored=include_tailored,
+            row_id=_value(row, "_similar_to_id"),
         )
         similar_meta = (
             '<dt>similar to</dt><dd>'
@@ -2087,6 +2162,7 @@ def render_review(
             token,
             view="similar" if view == "active" else view,
             query=query, channel=channel, deadline=deadline,
+            include_tailored=include_tailored,
             row_id=first_alternative,
         )
         similar_meta = (
@@ -2110,7 +2186,7 @@ def render_review(
         )
         next_href = _review_query(
             token, view=next_view, query=query, channel=channel,
-            deadline=deadline, row_id=next_id,
+            deadline=deadline, include_tailored=include_tailored, row_id=next_id,
         )
         previous_index = (current_index - 1) % len(similar_ids)
         previous_id = similar_ids[previous_index]
@@ -2120,7 +2196,7 @@ def render_review(
         )
         previous_href = _review_query(
             token, view=previous_view, query=query, channel=channel,
-            deadline=deadline, row_id=previous_id,
+            deadline=deadline, include_tailored=include_tailored, row_id=previous_id,
         )
         current_number = current_index + 1
         similar_previous = (
@@ -2135,7 +2211,7 @@ def render_review(
         similar_controls = f'<div class="similar-nav">{similar_previous}{similar_next}</div>'
     deadline_editor = "" if trashed else f"""
   <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:12px">
-    {_hidden_filters(token, view, query, channel, deadline)}
+    {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
     <label for="deadline-edit">Edit deadline</label>
     <input id="deadline-edit" type="date" name="deadline" value="{_e(deadline_value)}">
     <button name="action" value="set_deadline">Save deadline</button>
@@ -2144,7 +2220,7 @@ def render_review(
 """
     reminder_editor = "" if trashed else f"""
   <form method="post" action="/job/{_e(row_id)}/action" class="row" style="margin-top:8px">
-    {_hidden_filters(token, view, query, channel, deadline)}
+    {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
     <label for="remind-on">Remind me by</label>
     <input id="remind-on" type="date" name="remind_on" value="{_e(reminder_value)}">
     <button name="action" value="set_reminder">Save reminder</button>
@@ -2161,7 +2237,7 @@ def render_review(
     sidebar_current_id = _value(row, "_similar_to_id") or row_id
     for item in jobs:
         item_id = _value(item, "id")
-        href = _review_query(token, view=sidebar_view, query=query, channel=channel, deadline=deadline, row_id=item_id)
+        href = _review_query(token, view=sidebar_view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=item_id)
         current = " current" if str(item_id) == str(sidebar_current_id) else ""
         title = _value(item, "matched") or _value(item, "chat_title") or f"Job {item_id}"
         job_items.append(
@@ -2218,7 +2294,7 @@ def render_review(
     opens its progress in a new tab, so you can keep reviewing jobs here.
   </p>
   <form method="post" action="/job/{_e(row_id)}/run">
-    {_hidden_filters(token, view, query, channel, deadline)}
+    {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
     <input type="hidden" name="similar_ids" value="{_e(','.join(str(item) for item in similar_ids))}">
     <label class="posting-label" for="posting-input">Full job posting</label>
     <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
@@ -2277,6 +2353,7 @@ def render_review(
             <input type="hidden" name="q" value="{_e(query)}">
             <input type="hidden" name="channel" value="{_e(channel)}">
             <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
+            {'<input type="hidden" name="filter_include_tailored" value="1">' if include_tailored else ''}
             <input type="hidden" name="action" value="apply_identify">
             <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
           </form>
@@ -2286,6 +2363,7 @@ def render_review(
             <input type="hidden" name="q" value="{_e(query)}">
             <input type="hidden" name="channel" value="{_e(channel)}">
             <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
+            {'<input type="hidden" name="filter_include_tailored" value="1">' if include_tailored else ''}
             <input type="hidden" name="action" value="apply_this_job">
             <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
           </form>
@@ -2723,6 +2801,7 @@ def render_tailor_models(
 def render_run(
     run: Mapping[str, Any], *, token: str, row_id: Any,
     view: str = "active", query: str = "", channel: str = "", deadline: str = "",
+    include_tailored: bool = False,
 ) -> bytes:
     status = run["status"]
     lines = "\n".join(run["lines"][-400:])
@@ -2820,7 +2899,7 @@ def render_run(
         if row_id and run.get("kind") in {"tailor", "letter"}:
             open_job_btn = (
                 f'<p style="margin:10px 0">'
-                f'<a class="btn primary" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id))}">'
+                f'<a class="btn primary" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=row_id))}">'
                 f'Open this job — apply using the generated files'
                 f'</a>'
                 f'</p>'
@@ -2829,8 +2908,8 @@ def render_run(
         action_buttons = retry_btn + clean_all_btn + move_desktop_btn + open_job_btn
 
     back = (
-        _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=row_id)
-        if row_id else _review_query(token, view=view, query=query, channel=channel, deadline=deadline)
+        _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=row_id)
+        if row_id else _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored)
     )
     cancel = ""
     queue_notice = (
@@ -3014,6 +3093,7 @@ class _Run:
         self.query = ""
         self.channel = ""
         self.deadline = ""
+        self.include_tailored = False
         self.status = "running"
         self.started = time.monotonic()
         self.lines: list[str] = []
@@ -3062,6 +3142,7 @@ class _Run:
                 "query": self.query,
                 "channel": self.channel,
                 "deadline": self.deadline,
+                "include_tailored": self.include_tailored,
                 "status": self.status,
                 # Only the tail is sent to the browser: a long tailoring run
                 # emits thousands of lines, and shipping (and re-rendering) all
@@ -3851,6 +3932,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             query=run.query,
             channel=run.channel,
             deadline=run.deadline,
+            include_tailored=run.include_tailored,
             status=run.run_status,
             applied_date=run.applied_date,
             letter_structure=str((run.task or {}).get("letter_structure") or ""),
@@ -3930,6 +4012,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 query=form.get("q", ""),
                 channel=form.get("channel", ""),
                 deadline=form.get("filter_deadline", ""),
+                include_tailored=form.get("filter_include_tailored") == "1",
                 row_id=int(row["id"]),
             )
         msg = (
@@ -3994,7 +4077,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def _queue(
         self, view: str, query: str, channel: str, deadline: str = "",
-        selected_id: str = "",
+        selected_id: str = "", include_tailored: bool = False,
     ) -> tuple[list[Any], int, int, int, int]:
         with self._store() as store:
             active_rows = list(store.review_jobs(archived=False))
@@ -4010,7 +4093,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             total_archived = store.count_archived()
             total_trashed = store.count_trashed()
         if view in {"active", "similar"}:
-            filtered = _filter_rows(rows, query=query, channel=channel, deadline=deadline)
+            tailored_keys = None if include_tailored else _tailored_keys(rows)
+            filtered = _filter_rows(
+                rows, query=query, channel=channel, deadline=deadline,
+                include_tailored=include_tailored, tailored_keys=tailored_keys,
+            )
             groups = _similarity_groups(filtered)
             representatives: list[dict[str, Any]] = []
             duplicates: list[dict[str, Any]] = []
@@ -4062,10 +4149,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
         return rows[0], 1
 
     def _view_ids(
-        self, view: str, query: str, channel: str, deadline: str = "", selected_id: str = ""
+        self, view: str, query: str, channel: str, deadline: str = "",
+        selected_id: str = "", include_tailored: bool = False,
     ) -> list[int]:
         """Ids in the given view/filter, in queue order."""
-        rows, *_ = self._queue(view, query, channel, deadline, selected_id=selected_id)
+        rows, *_ = self._queue(
+            view, query, channel, deadline, selected_id=selected_id,
+            include_tailored=include_tailored,
+        )
         return [int(_value(item, "id", 0)) for item in rows]
 
     @staticmethod
@@ -4097,10 +4188,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
         deadline: str,
         current_id: int,
         before_ids: list[int],
+        include_tailored: bool = False,
     ) -> Optional[int]:
         """Current post if it still matches the view, otherwise its neighbor."""
         after_ids = self._view_ids(
-            view, query, channel, deadline, selected_id=str(current_id)
+            view, query, channel, deadline, selected_id=str(current_id),
+            include_tailored=include_tailored,
         )
         if current_id in after_ids:
             return current_id
@@ -4119,12 +4212,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
         message: str = "",
         undo_id: str = "",
         paused: bool = False,
+        include_tailored: bool = False,
     ) -> None:
         rows, total_saved, total_archived, total_trashed, similar_count = self._queue(
-            view, query, channel, deadline, selected_id=wanted_id
+            view, query, channel, deadline, selected_id=wanted_id,
+            include_tailored=include_tailored,
         )
         sidebar_view = "active" if view == "similar" else view
-        sidebar_rows, *_ = self._queue(sidebar_view, query, channel, deadline)
+        sidebar_rows, *_ = self._queue(
+            sidebar_view, query, channel, deadline,
+            include_tailored=include_tailored,
+        )
         today = datetime.now(self.server.config.scan.tz).date().isoformat()
         with self._store() as store:
             focus_count = store.count_focus()
@@ -4158,6 +4256,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             query=query,
             channel=channel,
             deadline=deadline,
+            include_tailored=include_tailored,
             today=today,
             index=index,
             total=len(rows),
@@ -4232,17 +4331,29 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
     def _review(self, params: Mapping[str, str], token: str) -> None:
         view = params.get("view") if params.get("view") in {"archive", "trash", "focus", "similar"} else "active"
+        wanted_id = params.get("id", "")
+        include_tailored = params.get("include_tailored") == "1"
+        if not include_tailored and wanted_id and view in {"active", "similar"}:
+            # Opening a specific tailored job (e.g. "Open this job" after a
+            # tailor run) must not skip it just because Active hides tailored
+            # jobs by default.
+            target = self._row(wanted_id)
+            if target is not None:
+                entry = pipeline.entry_for(pipeline.state_key(target))
+                if _existing_artifacts(entry):
+                    include_tailored = True
         self._review_page(
             token,
             view=view,
             query=params.get("q", ""),
             channel=params.get("channel", ""),
             deadline=params.get("deadline", ""),
-            wanted_id=params.get("id", ""),
+            wanted_id=wanted_id,
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
             undo_id=params.get("undo", "") if _parse_undo_ids(params.get("undo", "")) else "",
             paused=params.get("done") == "1",
+            include_tailored=include_tailored,
         )
 
     def _in_person(self, params: Mapping[str, str], token: str) -> None:
@@ -4533,6 +4644,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             view = requested_view
         else:
             view = "trash" if _value(row, "deleted_at", None) else ("archive" if _value(row, "archived_at", None) else "active")
+        include_tailored = params.get("include_tailored") == "1"
+        if not include_tailored and view in {"active", "similar"}:
+            # A direct link to a tailored job must still open that job even
+            # though Active hides tailored jobs by default.
+            entry = pipeline.entry_for(pipeline.state_key(row))
+            if _existing_artifacts(entry):
+                include_tailored = True
         self._review_page(
             token,
             view=view,
@@ -4542,6 +4660,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             wanted_id=str(_value(row, "id")),
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
+            include_tailored=include_tailored,
         )
 
     # -------------------------------------------------------------- apply type
@@ -4660,6 +4779,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         query = form.get("q", "")
         channel = form.get("channel", "")
         deadline = form.get("filter_deadline", "")
+        include_tailored = form.get("filter_include_tailored") == "1"
         action = form.get("action", "")
         current_id = int(row["id"])
         if action in {"keep_separate", "group_similar"}:
@@ -4670,7 +4790,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
             destination = _review_query(
                 token, view="active", query=query, channel=channel,
-                deadline=deadline, row_id=current_id,
+                deadline=deadline, include_tailored=include_tailored, row_id=current_id,
             )
             msg = (
                 "This post will stay separate from similar groups."
@@ -4687,17 +4807,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "Enter a valid deadline date."})
                     return
             before_ids = self._view_ids(
-                view, query, channel, deadline, selected_id=str(current_id)
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
             )
             with self._store() as store:
                 store.update_deadline(
                     row["chat_id"], row["message_id"], raw_deadline or None
                 )
             target = self._stay_or_next(
-                view, query, channel, deadline, current_id, before_ids
+                view, query, channel, deadline, current_id, before_ids,
+                include_tailored=include_tailored,
             )
             destination = _review_query(
-                token, view=view, query=query, channel=channel, deadline=deadline, row_id=target
+                token, view=view, query=query, channel=channel, deadline=deadline,
+                include_tailored=include_tailored, row_id=target
             )
             self._json(200, {"ok": True, "msg": "Deadline updated.", "redirect": destination + "&" + urlencode({"msg": "Deadline updated. The review order is refreshed."})})
             return
@@ -4710,38 +4833,45 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     self._json(400, {"ok": False, "error": "Enter a valid reminder date."})
                     return
             before_ids = self._view_ids(
-                view, query, channel, deadline, selected_id=str(current_id)
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
             )
             with self._store() as store:
                 store.set_focus_reminder(row["chat_id"], row["message_id"], raw_reminder or None)
             target = self._stay_or_next(
-                view, query, channel, deadline, current_id, before_ids
+                view, query, channel, deadline, current_id, before_ids,
+                include_tailored=include_tailored,
             )
             msg = "Reminder updated." if raw_reminder else "Reminder cleared."
-            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=target) + "&" + urlencode({"msg": msg})})
+            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=target) + "&" + urlencode({"msg": msg})})
             return
         if action == "toggle_focus":
             currently_focused = bool(row["focus_at"])
             before_ids = (
-                self._view_ids(view, query, channel, deadline, selected_id=str(current_id))
+                self._view_ids(
+                    view, query, channel, deadline, selected_id=str(current_id),
+                    include_tailored=include_tailored,
+                )
                 if view == "focus" and currently_focused else []
             )
             with self._store() as store:
                 store.set_focus(row["chat_id"], row["message_id"], not currently_focused)
             if view == "focus" and currently_focused:
                 target = self._stay_or_next(
-                    "focus", query, channel, deadline, current_id, before_ids
+                    "focus", query, channel, deadline, current_id, before_ids,
+                    include_tailored=include_tailored,
                 )
-                destination = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline, row_id=target)
+                destination = _review_query(token, view="focus", query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=target)
             else:
-                destination = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, row_id=current_id)
+                destination = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=current_id)
             msg = "Removed from Focus." if currently_focused else "Added to Focus."
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
         if action in {"set_in_person", "set_online"}:
             mode = "in_person" if action == "set_in_person" else "online"
             before_ids = self._view_ids(
-                view, query, channel, deadline, selected_id=str(current_id)
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
             )
             with self._store() as store:
                 store.set_apply_mode(row["chat_id"], row["message_id"], mode)
@@ -4760,7 +4890,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
                 destination = _review_query(
                     token, view=view, query=query, channel=channel,
-                    deadline=deadline, row_id=target,
+                    deadline=deadline, include_tailored=include_tailored, row_id=target,
                 )
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
@@ -4821,7 +4951,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 return
             details = self._classify_apply_method(posting)
             before_ids = self._view_ids(
-                view, query, channel, deadline, selected_id=str(current_id)
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
             )
             with self._store() as store:
                 store.set_apply_details(
@@ -4855,7 +4986,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 "apply_single_pdf": details["single_pdf"],
                 "redirect": _review_query(
                     token, view=view, query=query, channel=channel,
-                    deadline=deadline, row_id=current_id,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=current_id,
                 ),
             })
             return
@@ -5042,10 +5174,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             )
             first = restored_rows[0]
             restore_view = "focus" if first["focus_at"] and not first["archived_at"] else ("archive" if first["archived_at"] else "active")
-            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=restore_view, query=form.get("q", ""), channel=form.get("channel", ""), deadline=deadline, row_id=current_id) + "&" + urlencode({"msg": msg})})
+            self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=restore_view, query=form.get("q", ""), channel=form.get("channel", ""), deadline=deadline, include_tailored=include_tailored, row_id=current_id) + "&" + urlencode({"msg": msg})})
             return
         rows, _saved, _archived, _trashed, _similar = self._queue(
-            view, query, channel, deadline, selected_id=str(current_id)
+            view, query, channel, deadline, selected_id=str(current_id),
+            include_tailored=include_tailored,
         )
         before_ids = [int(_value(item, "id", 0)) for item in rows]
         following = _next_id(rows, current_id)
@@ -5125,7 +5258,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
         # the reader does not fall back to the first card.
         if action in {"trash_similar", "archive_similar", "restore_similar"}:
             after_ids = self._view_ids(
-                view, query, channel, deadline, selected_id=str(current_id)
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
             )
             if following is None or following not in after_ids:
                 following = self._neighbor_from_ids(current_id, before_ids, after_ids)
@@ -5142,6 +5276,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     query=query,
                     channel=channel,
                     deadline=deadline,
+                    include_tailored=include_tailored,
                     done=True,
                 )
                 + "&"
@@ -5158,6 +5293,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     query=query,
                     channel=channel,
                     deadline=deadline,
+                    include_tailored=include_tailored,
                     row_id=following,
                     open_next=open_next,
                 )
@@ -5197,6 +5333,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             run.query = form.get("q", "")
             run.channel = form.get("channel", "")
             run.deadline = form.get("filter_deadline", "")
+            run.include_tailored = form.get("filter_include_tailored") == "1"
             with self.server.runs_lock:
                 self.server.runs[run.id] = run
             threading.Thread(
@@ -5274,6 +5411,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             query=form.get("q", ""),
             channel=form.get("channel", ""),
             deadline=form.get("filter_deadline", ""),
+            include_tailored=form.get("filter_include_tailored") == "1",
             status=status,
             applied_date=applied_date,
             letter_structure=letter_structure,
@@ -5317,6 +5455,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.query = form.get("q", "")
         run.channel = form.get("channel", "")
         run.deadline = form.get("filter_deadline", "")
+        run.include_tailored = form.get("filter_include_tailored") == "1"
         self._queue_agent_run(
             run, None, posting, action, letter_structure=letter_structure,
             gen_email_letter=gen_email_letter, gen_pdf_letter=gen_pdf_letter,
@@ -5352,6 +5491,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         query: str = "",
         channel: str = "",
         deadline: str = "",
+        include_tailored: bool = False,
         status: str = "",
         applied_date: str = "",
         letter_structure: str = "",
@@ -5365,6 +5505,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.query = query
         run.channel = channel
         run.deadline = deadline
+        run.include_tailored = include_tailored
         self._queue_agent_run(
             run, row, posting, action, status, applied_date, letter_structure,
             similar_ids, gen_email_letter, gen_pdf_letter, gen_cv,
@@ -5395,6 +5536,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 snapshot, token=token, row_id=run.row_id, view=run.view,
                 query=run.query, channel=run.channel,
                 deadline=run.deadline,
+                include_tailored=run.include_tailored,
             ),
         )
 
@@ -5448,6 +5590,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 query=form.get("q", ""),
                 channel=form.get("channel", ""),
                 deadline=form.get("filter_deadline", ""),
+                include_tailored=form.get("filter_include_tailored") == "1",
                 row_id=int(row["id"]),
             )
         else:

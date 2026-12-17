@@ -1596,6 +1596,24 @@ class ActionNavigateNextTests(unittest.TestCase):
             self.assertEqual(fake.code, 200)
             self.assertTrue(fake.payload["redirect"].startswith("/in-person?"))
 
+    def test_include_tailored_filter_survives_actions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            first = rows[0]
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {
+                    "view": "active", "q": "", "channel": "",
+                    "filter_deadline": "", "filter_include_tailored": "1",
+                    "action": "set_in_person",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            self.assertIn("include_tailored=1", fake.payload["redirect"])
+
     def test_deadline_change_out_of_the_deadline_filter_advances(self):
         with tempfile.TemporaryDirectory() as tmp:
             database, rows = self._seed(tmp, 3, deadline="2026-11-20")
@@ -1831,6 +1849,119 @@ class TrashSimilarUndoTests(TempWork):
         self.assertIn("Undo trash (u)", page)
         self.assertNotIn('name="undo_ids"', page)
         self.assertIn('action="/job/7/action"', page)
+
+
+class TailoredFilterTests(TempWork):
+    """Active hides jobs whose tailored files already exist by default."""
+
+    class FakeHandler:
+        _queue = web.ReviewHandler._queue
+
+        def __init__(self, database):
+            self.database = database
+
+        def _store(self):
+            return Store(self.database)
+
+    def _seed(self):
+        database = Path(self._tmp.name) / "jobs.sqlite3"
+        with Store(database) as store:
+            for index in (1, 2):
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=index,
+                    message_date=None, matched=[], mode="copy", link=None,
+                )
+            rows = [dict(row) for row in store.review_jobs()]
+        artifact = Path(self._tmp.name) / "tailored.pdf"
+        artifact.write_bytes(b"%PDF-1.4")
+        return database, rows, artifact
+
+    def test_active_hides_tailored_jobs_by_default_and_include_shows_them(self):
+        database, rows, artifact = self._seed()
+        tailored = {pipeline.state_key(rows[0]): {"artifacts": [str(artifact)]}}
+        fake = self.FakeHandler(database)
+        with patch.object(pipeline, "load_state", return_value=tailored):
+            hidden, *_ = web.ReviewHandler._queue(
+                fake, "active", "", "", include_tailored=False
+            )
+            shown, *_ = web.ReviewHandler._queue(
+                fake, "active", "", "", include_tailored=True
+            )
+        self.assertEqual([int(row["id"]) for row in hidden], [int(rows[1]["id"])])
+        self.assertEqual(
+            [int(row["id"]) for row in shown],
+            [int(rows[0]["id"]), int(rows[1]["id"])],
+        )
+
+    def test_missing_tailored_file_is_not_hidden(self):
+        database, rows, artifact = self._seed()
+        artifact.unlink()
+        tailored = {pipeline.state_key(rows[0]): {"artifacts": [str(artifact)]}}
+        fake = self.FakeHandler(database)
+        with patch.object(pipeline, "load_state", return_value=tailored):
+            visible, *_ = web.ReviewHandler._queue(
+                fake, "active", "", "", include_tailored=False
+            )
+        self.assertEqual(
+            [int(row["id"]) for row in visible],
+            [int(rows[0]["id"]), int(rows[1]["id"])],
+        )
+
+    def test_opening_a_tailored_job_enables_include_filter(self):
+        _database, rows, artifact = self._seed()
+        row = rows[0]
+
+        class Fake:
+            captured = None
+
+            def _row(self, row_id):
+                return row if str(row_id) == str(row["id"]) else None
+
+            def _review_page(self, token, **kwargs):
+                self.captured = kwargs
+
+        fake = Fake()
+        with patch.object(
+            pipeline, "entry_for", return_value={"artifacts": [str(artifact)]}
+        ):
+            web.ReviewHandler._review(
+                fake, {"view": "active", "id": str(row["id"])}, "tok"
+            )
+        self.assertTrue(fake.captured["include_tailored"])
+
+
+class TailoredFilterRenderTests(unittest.TestCase):
+    """The filter panel offers an Include tailored toggle that keeps state."""
+
+    def _render(self, **kwargs):
+        row = {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Acme", "link": "https://t.me/alpha/7",
+            "apply_mode": None, "_similar_ids": [42],
+        }
+        return web.render_review(
+            row=row, token="test", view="active", query="", channel="",
+            deadline="", today="2026-11-25",
+            index=1, total=1, upcoming=[], previous_id=None, jobs=[row], entry={},
+            posting="", telegram_text="", telegram_text_status="ready",
+            telegram_text_url="", auto_open=False, channels=[], total_saved=1,
+            total_archived=0, total_trashed=0, similar_count=0, in_person_count=0,
+            **kwargs,
+        ).decode()
+
+    def test_default_filter_offers_include_tailored_link(self):
+        page = self._render()
+        self.assertIn("Include tailored", page)
+        self.assertIn('aria-pressed="false"', page)
+        self.assertIn("include_tailored=1", page)
+        self.assertNotIn('name="filter_include_tailored"', page)
+
+    def test_include_tailored_is_active_and_preserved_in_forms(self):
+        page = self._render(include_tailored=True)
+        self.assertIn('aria-pressed="true"', page)
+        self.assertIn('name="include_tailored" value="1"', page)
+        self.assertGreaterEqual(page.count('name="filter_include_tailored" value="1"'), 2)
 
 
 class CombinePrintPdfTests(unittest.TestCase):
