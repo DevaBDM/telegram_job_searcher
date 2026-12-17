@@ -2714,6 +2714,34 @@ def render_run(
             pass
     changed = existing_changed
 
+    # Read-only documented check results: when a note is found, offer a button
+    # that opens that Markdown document directly in Obsidian.
+    match_block = ""
+    match_doc = str(run.get("match_doc") or "")
+    match_href = _obsidian_uri(match_doc) if match_doc else ""
+    if match_href:
+        match_block = (
+            '<div class="card"><strong>Matched document found</strong>'
+            f'<p class="sub"><code>{_e(match_doc)}</code></p>'
+            f'<p style="margin:8px 0 0">'
+            f'<a class="btn primary" href="{_e(match_href)}">Open in Obsidian</a>'
+            f'</p></div>'
+        )
+    else:
+        possible_items: list[str] = []
+        for candidate in run.get("match_docs") or []:
+            href = _obsidian_uri(str(candidate))
+            if href:
+                possible_items.append(
+                    f'<li class="artifact-item"><code>{_e(candidate)}</code> '
+                    f'<a class="btn" href="{_e(href)}">Open in Obsidian</a></li>'
+                )
+        if possible_items:
+            match_block = (
+                '<div class="card"><strong>Possible matching documents</strong>'
+                f'<ul class="artifact-list">{"".join(possible_items)}</ul></div>'
+            )
+
     if status in {"running", "queued"}:
         # The run page polls /run/<id> with JavaScript.  A <meta refresh> here
         # would reload the whole document every two seconds and defeat that.
@@ -2831,6 +2859,7 @@ def render_run(
 {cancel}
 {action_buttons}
 {result}
+{match_block}
 <pre class="log">{_e(lines) or '(no output yet)'}</pre>
 <div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
 """
@@ -2853,6 +2882,22 @@ def _artifact_open_label(path: str) -> str:
         ".md": "Open in Obsidian",
         ".tex": "Open in nvim",
     }.get(suffix, "Open file")
+
+
+def _obsidian_uri(relative: str) -> str:
+    """Return an obsidian:// URI for an existing vault Markdown document."""
+    if not relative:
+        return ""
+    candidate = Path(relative).expanduser()
+    if not candidate.is_absolute():
+        candidate = pipeline.VAULT_ROOT / candidate
+    try:
+        target = candidate.resolve(strict=True)
+    except OSError:
+        return ""
+    if not target.is_file() or target.suffix.casefold() != ".md":
+        return ""
+    return "obsidian://open?path=" + quote(target.as_posix(), safe="/:") + "&paneType=tab"
 
 
 # Shown before deleting only the chosen job's tailored files (not the note).
@@ -2944,6 +2989,10 @@ class _Run:
         self.lines: list[str] = []
         self.summary = ""
         self.changed: list[str] = []
+        # Read-only documented-post check: the strong match note (if any) and
+        # the weaker candidate notes that were reported alongside it.
+        self.match_doc: str = ""
+        self.match_docs: list[str] = []
         self.ok = False
         self.error = ""
         self.task: dict[str, Any] | None = None
@@ -2993,6 +3042,8 @@ class _Run:
                 "line_count": len(self.lines),
                 "summary": self.summary,
                 "changed": list(self.changed),
+                "match_doc": self.match_doc,
+                "match_docs": list(self.match_docs),
                 "ok": self.ok,
                 "error": self.error,
                 "queue_position": self.queue_position,
@@ -3094,7 +3145,10 @@ def _run_existing_check(run: _Run, posting: str) -> None:
 
         match = result.get("match") if result.get("strong") else None
         if isinstance(match, dict):
-            path = str(match.get("path") or "(matched note path unavailable)")
+            raw_path = str(match.get("path") or "")
+            if raw_path:
+                run.match_doc = raw_path
+            path = raw_path or "(matched note path unavailable)"
             details = " · ".join(
                 value for value in (
                     str(match.get("role") or ""),
@@ -3111,9 +3165,12 @@ def _run_existing_check(run: _Run, posting: str) -> None:
             run.add(run.summary)
             for candidate in result.get("matches", []):
                 if isinstance(candidate, dict):
+                    candidate_path = str(candidate.get("path") or "")
+                    if candidate_path and candidate_path not in run.match_docs:
+                        run.match_docs.append(candidate_path)
                     run.add(
                         "Possible match: "
-                        + str(candidate.get("path") or "(unknown note)")
+                        + (candidate_path or "(unknown note)")
                         + " — "
                         + "; ".join(str(reason) for reason in candidate.get("reasons", []))
                     )

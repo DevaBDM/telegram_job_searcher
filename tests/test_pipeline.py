@@ -1008,6 +1008,85 @@ class DuplicateCheckTests(TempWork):
         self.assertIsNone(pipeline.duplicate_path(outcome))
 
 
+class DocumentedCheckOpenTests(TempWork):
+    """A matched documented post offers an Open in Obsidian button on its run page."""
+
+    def test_existing_check_records_the_strong_match_path(self):
+        run = web._Run("Read-only documented check", None)
+        payload = {
+            "strong": True,
+            "match": {
+                "path": "25 - Opportunities Pipeline/Jobs & Internships/Acme.md",
+                "role": "Engineer",
+                "org": "Acme",
+                "status": "applied",
+                "reasons": ["same org"],
+            },
+        }
+        with patch.object(pipeline, "check_existing", return_value=payload):
+            web._run_existing_check(run, "a posting")
+        self.assertEqual(run.match_doc, "25 - Opportunities Pipeline/Jobs & Internships/Acme.md")
+        self.assertTrue(run.ok)
+        snapshot = run.snapshot()
+        self.assertEqual(snapshot["match_doc"], run.match_doc)
+
+    def test_existing_check_records_possible_match_paths(self):
+        run = web._Run("Read-only documented check", None)
+        payload = {
+            "strong": False,
+            "match": None,
+            "matches": [{"path": "25 - Opportunities Pipeline/Jobs & Internships/Maybe.md", "reasons": []}],
+        }
+        with patch.object(pipeline, "check_existing", return_value=payload):
+            web._run_existing_check(run, "a posting")
+        self.assertEqual(run.match_doc, "")
+        self.assertEqual(run.match_docs, ["25 - Opportunities Pipeline/Jobs & Internships/Maybe.md"])
+
+    def test_run_page_has_open_in_obsidian_button_for_matched_document(self):
+        root = Path(self._tmp.name)
+        note = root / "25 - Opportunities Pipeline" / "Jobs & Internships" / "Acme.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("# Acme\n", encoding="utf-8")
+        run = {
+            "id": "run1",
+            "kind": "Read-only documented check",
+            "status": "done",
+            "lines": ["Already documented"],
+            "summary": "Already documented: 25 - Opportunities Pipeline/Jobs & Internships/Acme.md",
+            "changed": [],
+            "ok": True,
+            "match_doc": "25 - Opportunities Pipeline/Jobs & Internships/Acme.md",
+            "match_docs": [],
+        }
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            page = web.render_run(run, token="tok", row_id=None).decode("utf-8")
+        self.assertIn("Matched document found", page)
+        self.assertIn("Open in Obsidian", page)
+        self.assertIn("obsidian://open?path=", page)
+
+    def test_run_page_has_open_buttons_for_possible_matches(self):
+        root = Path(self._tmp.name)
+        note = root / "25 - Opportunities Pipeline" / "Jobs & Internships" / "Maybe.md"
+        note.parent.mkdir(parents=True)
+        note.write_text("# Maybe\n", encoding="utf-8")
+        run = {
+            "id": "run2",
+            "kind": "Read-only documented check",
+            "status": "done",
+            "lines": ["Possible match"],
+            "summary": "No strong match found",
+            "changed": [],
+            "ok": True,
+            "match_doc": "",
+            "match_docs": ["25 - Opportunities Pipeline/Jobs & Internships/Maybe.md"],
+        }
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            page = web.render_run(run, token="tok", row_id=None).decode("utf-8")
+        self.assertIn("Possible matching documents", page)
+        self.assertIn("Open in Obsidian", page)
+        self.assertIn("obsidian://open?path=", page)
+
+
 class CliFlagTests(unittest.TestCase):
     def test_new_flags_parse(self):
         parser = main.build_parser()
