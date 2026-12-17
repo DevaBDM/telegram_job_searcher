@@ -1550,6 +1550,49 @@ def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
     return " · ".join(parts)
 
 
+def _open_outlook_draft(
+    to: str, subject: str, body: str, attachments: list[str]
+) -> bool:
+    """Create a visible Outlook draft with attachments — never sends it.
+
+    Returns True if Outlook accepted the draft. Any failure (Outlook not
+    installed, COM blocked, etc.) returns False so the caller can fall back
+    to a ``mailto:`` compose link.
+    """
+    import base64
+
+    def b64(value: str) -> str:
+        return base64.b64encode(value.encode("utf-8")).decode("ascii")
+
+    lines = [
+        "$ErrorActionPreference = 'Stop'",
+        "$outlook = New-Object -ComObject Outlook.Application",
+        "$mail = $outlook.CreateItem(0)",
+        "$mail.To = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
+        + b64(to) + "'))",
+        "$mail.Subject = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
+        + b64(subject) + "'))",
+        "$mail.Body = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
+        + b64(body) + "'))",
+    ]
+    for path in attachments:
+        lines.append(
+            "$mail.Attachments.Add([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('"
+            + b64(str(path)) + "'))) | Out-Null"
+        )
+    lines.append("$mail.Display()")
+    script = "\n".join(lines)
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            timeout=45,
+        )
+        return completed.returncode == 0
+    except Exception:
+        return False
+
+
 def render_review(
     row: Optional[Mapping[str, Any]],
     *,
@@ -4647,6 +4690,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
                         + (f" for {title}" if title else "")
                         + (f" at {org}" if org else "")
                     )
+                # Prepare a draft with attachments in Outlook when possible;
+                # never send — the user reviews and clicks Send.
+                if _open_outlook_draft(apply_email, apply_subject, body, attachments):
+                    msg = (
+                        f"Opened an Outlook draft to {apply_email} with subject "
+                        f"\"{apply_subject}\""
+                        + (" and attachments" if attachments else "")
+                        + ". Review it and click Send."
+                    )
+                    self._json(200, {"ok": True, "msg": msg})
+                    return
                 mailto = (
                     "mailto:" + quote(apply_email)
                     + "?subject=" + quote(apply_subject)
@@ -4656,7 +4710,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     webbrowser.open(mailto)
                 except Exception:
                     pass
-                msg = f"Opened an email draft to {apply_email} with subject \"{apply_subject}\"."
+                msg = (
+                    f"Opened an email draft to {apply_email} with subject "
+                    f"\"{apply_subject}\". Review it and click Send."
+                )
                 if attachments:
                     msg += " Attach: " + ", ".join(Path(p).name for p in attachments) + "."
                 if not body:
@@ -4700,23 +4757,32 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
                 self._json(200, {"ok": True, "msg": msg})
                 return
+            # For button / in_person / others / online: open the posting or
+            # application link if we have one so the user can continue.
+            manual_link = apply_link or str(_value(row, "link", "") or "").strip()
+            if manual_link:
+                try:
+                    webbrowser.open(manual_link)
+                except Exception:
+                    pass
+            opened = f" Opened: {manual_link}" if manual_link else ""
             if apply_mode == "button":
                 self._json(200, {
                     "ok": True,
-                    "msg": "This job uses an Apply button on a site/bot. JobSaver cannot click it automatically — open the posting and apply manually.",
+                    "msg": "This job uses an Apply button on a site/bot. JobSaver cannot click it for you — apply manually." + opened,
                 })
                 return
             if apply_mode == "in_person":
                 self._json(200, {
                     "ok": True,
-                    "msg": "This is an in-person application. JobSaver cannot apply for you — visit the employer to apply.",
+                    "msg": "This is an in-person application. JobSaver cannot apply for you — visit the employer to apply." + opened,
                 })
                 return
             # others / online / anything else
             extra = f" Note: {apply_note}" if apply_note else ""
             self._json(200, {
                 "ok": True,
-                "msg": "JobSaver cannot apply automatically for this job — do it manually." + extra,
+                "msg": "JobSaver cannot apply automatically for this job — do it manually." + extra + opened,
             })
             return
         if action == "undo_trash":
