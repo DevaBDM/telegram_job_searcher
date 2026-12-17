@@ -1395,6 +1395,7 @@ def _review_query(
     done: bool = False,
     page: int | None = None,
     page_size: int | None = None,
+    apply_error: str = "",
 ) -> str:
     params: dict[str, Any] = {"t": token, "view": view}
     if query:
@@ -1415,6 +1416,8 @@ def _review_query(
         params["page"] = str(page)
     if page_size and page_size != 500:
         params["page_size"] = str(page_size)
+    if apply_error:
+        params["apply_error"] = apply_error
     return "/?" + urlencode(params)
 
 
@@ -1620,6 +1623,25 @@ def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
     return " · ".join(parts)
 
 
+def _apply_details_html(apply_message: str, apply_error: str = "") -> str:
+    """HTML for the identified apply method display on a job card.
+
+    Shows the stored apply details, ``Not identified`` when nothing has been
+    identified yet, or an error string when identification failed.
+    """
+    if apply_error:
+        return (
+            f'<span class="apply-message apply-error" style="color:#ffb4b4">'
+            f'Error: {_e(apply_error)}</span>'
+        )
+    if apply_message:
+        return f'<span class="apply-message apply-ok">{_e(apply_message)}</span>'
+    return (
+        '<span class="apply-message apply-none" style="color:#8f99a4">'
+        'Not identified</span>'
+    )
+
+
 def _open_outlook_draft(
     to: str, subject: str, body: str, attachments: list[str]
 ) -> bool:
@@ -1750,6 +1772,7 @@ def render_review(
     has_posting: bool = False,
     has_apply_details: bool = False,
     apply_message: str = "",
+    apply_error: str = "",
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
@@ -2414,7 +2437,12 @@ def render_review(
           </form>
         </div>
       </section>
-      {'<section class="posting-action-group"><span class="posting-group-label">Application note</span><div class="posting-action-buttons"><span class="apply-message">{_e(apply_message)}</span></div></section>' if apply_message else ''}
+      <section class="posting-action-group">
+        <span class="posting-group-label">Identified apply method</span>
+        <div class="posting-action-buttons">
+          {_apply_details_html(apply_message, apply_error)}
+        </div>
+      </section>
   </div>
 </div>
 
@@ -2627,6 +2655,7 @@ def render_ready_to_apply(
     focus_due_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    apply_error: str = "",
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
     tabs = _view_tabs(
@@ -2753,6 +2782,24 @@ def render_ready_to_apply(
             if apply_mode != "in_person" else ""
         )
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
+        # Identify application button + identified methods display.
+        has_posting = bool(entry.get("posting"))
+        apply_message_rta = _build_apply_message(row)
+        identify_disabled = ' disabled' if not has_posting else ''
+        identify_title = (
+            'Paste the job posting first.'
+            if not has_posting
+            else 'Ask the model how to apply.'
+        )
+        apply_identify = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            '<input type="hidden" name="action" value="apply_identify">'
+            f'<button type="submit"{identify_disabled} title="{identify_title}">Identify application</button>'
+            '</form>'
+        )
         cards.append(f'''
 <article class="card ready-to-apply-card" data-job-id="{_e(row_id)}">
   <div class="row job-heading">
@@ -2767,6 +2814,7 @@ def render_ready_to_apply(
   </dl>
   {artifact_block}
   <div class="row" style="margin-top:10px">
+    {apply_identify}
     {apply_this}
     {open_telegram}
     {telegram_web}
@@ -2774,6 +2822,7 @@ def render_ready_to_apply(
     {mark_online}
     {mark_in_person}
   </div>
+  {_apply_details_html(apply_message_rta, apply_error)}
 </article>''')
 
     if cards:
@@ -4483,6 +4532,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         include_in_person: bool = False,
         page: int = 1,
         page_size: int = 500,
+        apply_error: str = "",
     ) -> None:
         rows, total_saved, total_archived, total_trashed, similar_count = self._queue(
             view, query, channel, deadline, selected_id=wanted_id,
@@ -4578,6 +4628,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 )
             ),
             apply_message=_build_apply_message(row),
+            apply_error=apply_error,
         )
         self._send(200, body)
 
@@ -4664,6 +4715,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             include_in_person=include_in_person,
             page=page,
             page_size=page_size,
+            apply_error=params.get("apply_error", ""),
         )
 
     def _in_person(self, params: Mapping[str, str], token: str) -> None:
@@ -4713,6 +4765,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_due_count=focus_due_count,
             in_person_count=in_person_count,
             ready_to_apply_count=ready_to_apply_count,
+            apply_error=params.get("apply_error", ""),
         )
         self._send(200, body)
 
@@ -5014,6 +5067,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             include_in_person=include_in_person,
             page=page,
             page_size=page_size,
+            apply_error=params.get("apply_error", ""),
         )
 
     # -------------------------------------------------------------- apply type
@@ -5302,7 +5356,15 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 row, entry, self.server.last_postings.get(int(row["id"]), "")
             ).strip()
             if not posting:
-                self._json(400, {"ok": False, "error": "Paste the full job posting first before identifying."})
+                error_msg = "Paste the full job posting first before identifying."
+                if form.get("return_view") == "ready_to_apply":
+                    self._json(200, {
+                        "ok": True,
+                        "msg": error_msg,
+                        "redirect": _ready_to_apply_query(token) + "&" + urlencode({"apply_error": error_msg}),
+                    })
+                    return
+                self._json(400, {"ok": False, "error": error_msg})
                 return
             details = self._classify_apply_method(posting)
             before_ids = self._view_ids(
@@ -5328,6 +5390,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 "online": "online",
             }
             msg = f"Identified: {type_labels.get(details['type'], details['type'])}."
+            if form.get("return_view") == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            else:
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=current_id,
+                )
             self._json(200, {
                 "ok": True,
                 "msg": msg,
@@ -5339,11 +5409,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 "apply_phone": details["phone"],
                 "apply_credentials": details["credentials"],
                 "apply_single_pdf": details["single_pdf"],
-                "redirect": _review_query(
-                    token, view=view, query=query, channel=channel,
-                    deadline=deadline, include_tailored=include_tailored,
-                    row_id=current_id,
-                ),
+                "redirect": destination,
             })
             return
         if action == "apply_this_job":
