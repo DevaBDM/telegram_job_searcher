@@ -4607,17 +4607,117 @@ class ReviewHandler(BaseHTTPRequestHandler):
             })
             return
         if action == "apply_this_job":
-            # Placeholder: actual applying (open mailto:, open link, etc.)
-            # is implemented in a later step. For now it just acknowledges.
             apply_mode = str(_value(row, "apply_mode", "") or "online")
             apply_note = str(_value(row, "apply_note", "") or "")
-            apply_email = str(_value(row, "apply_email", "") or "")
-            apply_subject = str(_value(row, "apply_subject", "") or "")
-            msg = (
-                f"Apply requested for a {apply_mode} job."
-                + (f" Note: {apply_note}" if apply_note else "")
-            )
-            self._json(200, {"ok": True, "msg": msg})
+            apply_email = str(_value(row, "apply_email", "") or "").strip()
+            apply_subject = str(_value(row, "apply_subject", "") or "").strip()
+            apply_link = str(_value(row, "apply_link", "") or "").strip()
+            apply_phone = str(_value(row, "apply_phone", "") or "").strip()
+            key = pipeline.state_key(row)
+            entry = pipeline.entry_for(key)
+            # The email body is the job's tailored Markdown cover letter.
+            body = ""
+            letter_rel = pipeline.application_cover_letter(entry)
+            if letter_rel:
+                candidate = Path(letter_rel)
+                if not candidate.is_absolute():
+                    candidate = pipeline.VAULT_ROOT / candidate
+                try:
+                    body = candidate.read_text(encoding="utf-8")
+                except OSError:
+                    body = ""
+            # Make the CV + cover-letter PDFs available in Desktop/tailored so
+            # the user can attach them to the email draft.
+            attachments: list[str] = []
+            try:
+                attachments, _ = pipeline.copy_job_pdfs_to_desktop(
+                    entry.get("artifacts") or []
+                )
+            except Exception:
+                attachments = []
+            if apply_mode == "email":
+                if not apply_email:
+                    self._json(400, {"ok": False, "error": "No recipient email was identified. Click Identify application first."})
+                    return
+                if not apply_subject:
+                    title = str(entry.get("role") or entry.get("title") or "").strip()
+                    org = str(entry.get("organization") or entry.get("org") or "").strip()
+                    apply_subject = (
+                        "Application"
+                        + (f" for {title}" if title else "")
+                        + (f" at {org}" if org else "")
+                    )
+                mailto = (
+                    "mailto:" + quote(apply_email)
+                    + "?subject=" + quote(apply_subject)
+                    + "&body=" + quote(body)
+                )
+                try:
+                    webbrowser.open(mailto)
+                except Exception:
+                    pass
+                msg = f"Opened an email draft to {apply_email} with subject \"{apply_subject}\"."
+                if attachments:
+                    msg += " Attach: " + ", ".join(Path(p).name for p in attachments) + "."
+                if not body:
+                    msg += " (No cover-letter body was found.)"
+                self._json(200, {"ok": True, "msg": msg})
+                return
+            if apply_mode == "link":
+                if not apply_link:
+                    self._json(400, {"ok": False, "error": "No application link was identified."})
+                    return
+                try:
+                    webbrowser.open(apply_link)
+                except Exception:
+                    pass
+                self._json(200, {"ok": True, "msg": f"Opened application link: {apply_link}"})
+                return
+            if apply_mode == "telegram":
+                # Put the cover-letter text on the clipboard so the user can
+                # paste it straight into the Telegram chat.
+                copied = False
+                if body:
+                    try:
+                        import tkinter
+                        root = tkinter.Tk()
+                        root.withdraw()
+                        root.clipboard_clear()
+                        root.clipboard_append(body)
+                        root.update()
+                        root.destroy()
+                        copied = True
+                    except Exception:
+                        copied = False
+                try:
+                    webbrowser.open("https://web.telegram.org/")
+                except Exception:
+                    pass
+                target = apply_phone or "the contact"
+                msg = (
+                    f"Opened Telegram. Message {target} "
+                    + ("— the cover letter text is on your clipboard." if copied else "— copy the cover letter text into the chat.")
+                )
+                self._json(200, {"ok": True, "msg": msg})
+                return
+            if apply_mode == "button":
+                self._json(200, {
+                    "ok": True,
+                    "msg": "This job uses an Apply button on a site/bot. JobSaver cannot click it automatically — open the posting and apply manually.",
+                })
+                return
+            if apply_mode == "in_person":
+                self._json(200, {
+                    "ok": True,
+                    "msg": "This is an in-person application. JobSaver cannot apply for you — visit the employer to apply.",
+                })
+                return
+            # others / online / anything else
+            extra = f" Note: {apply_note}" if apply_note else ""
+            self._json(200, {
+                "ok": True,
+                "msg": "JobSaver cannot apply automatically for this job — do it manually." + extra,
+            })
             return
         if action == "undo_trash":
             # A single trash carries just this row id; "Trash all similar"
