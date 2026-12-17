@@ -1616,6 +1616,8 @@ def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
         parts.append("Apply via application link")
     elif mode == "telegram" and not phone:
         parts.append("Apply via Telegram")
+    elif mode == "online":
+        parts.append("Apply online")
     if str(_value(row, "apply_credentials", 0) or 0) == "1":
         parts.append("Credentials requested")
     if str(_value(row, "apply_single_pdf", 0) or 0) == "1":

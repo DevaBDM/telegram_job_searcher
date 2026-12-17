@@ -717,11 +717,23 @@ class WebReviewRenderTests(unittest.TestCase):
         ).decode()
         self.assertIn("Email: hr@example.com", page)
 
-    def test_render_ready_to_apply_shows_not_identified(self):
+    def test_render_ready_to_apply_shows_apply_online(self):
         row = {
             "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
             "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
             "link": "https://t.me/alpha/3", "apply_mode": "online",
+            "matched": "Engineer", "archived_at": None,
+        }
+        page = web.render_ready_to_apply(
+            token="test", rows=[row], ready_to_apply_count=1, total_saved=1,
+        ).decode()
+        self.assertIn("Apply online", page)
+
+    def test_render_ready_to_apply_shows_not_identified(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": None,
             "matched": "Engineer", "archived_at": None,
         }
         page = web.render_ready_to_apply(
