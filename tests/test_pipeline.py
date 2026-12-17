@@ -769,6 +769,48 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Error: Something went wrong", html)
         self.assertNotIn("Not identified", html)
 
+    def test_build_apply_message_online_with_link(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "apply_mode": "online", "apply_link": "https://example.com/apply",
+            "matched": "Engineer",
+        }
+        msg = web._build_apply_message(row)
+        self.assertIn("Apply via link: https://example.com/apply", msg)
+
+    def test_build_apply_message_online_with_phone(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "apply_mode": "online", "apply_phone": "+251 91 123 4567",
+            "matched": "Engineer",
+        }
+        msg = web._build_apply_message(row)
+        self.assertIn("Apply via Telegram: +251 91 123 4567", msg)
+
+    def test_build_apply_message_online_plain(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "apply_mode": "online", "matched": "Engineer",
+        }
+        msg = web._build_apply_message(row)
+        self.assertIn("Apply online", msg)
+
+    def test_render_ready_to_apply_has_mark_applied_button(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": "email",
+            "apply_email": "hr@example.com", "matched": "Engineer",
+            "archived_at": None,
+        }
+        page = web.render_ready_to_apply(
+            token="test", rows=[row], ready_to_apply_count=1, total_saved=1,
+        ).decode()
+        self.assertIn('action="/job/11/run"', page)
+        self.assertIn('name="action" value="note_applied"', page)
+        self.assertIn('formtarget="_blank"', page)
+        self.assertIn("Mark applied + cover letter", page)
+
     def test_view_tabs_includes_ready_to_apply(self):
         tabs = web._view_tabs(
             token="tok", view="active", ready_to_apply_count=3,

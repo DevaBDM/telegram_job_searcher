@@ -1617,7 +1617,12 @@ def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
     elif mode == "telegram" and not phone:
         parts.append("Apply via Telegram")
     elif mode == "online":
-        parts.append("Apply online")
+        if link:
+            parts.append(f"Apply via link: {link}")
+        elif phone:
+            parts.append(f"Apply via Telegram: {phone}")
+        else:
+            parts.append("Apply online")
     if str(_value(row, "apply_credentials", 0) or 0) == "1":
         parts.append("Credentials requested")
     if str(_value(row, "apply_single_pdf", 0) or 0) == "1":
@@ -2784,6 +2789,21 @@ def render_ready_to_apply(
             if apply_mode != "in_person" else ""
         )
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
+        # Mark applied + include cover letter button (opens run in new tab).
+        mark_applied = (
+            f'<form method="post" action="/job/{_e(row_id)}/run" style="display:inline-flex; gap:6px; align-items:center; margin:0;">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            '<input type="hidden" name="action" value="note_applied">'
+            '<input type="hidden" name="status" value="applied">'
+            '<input type="hidden" name="applied_date" value="">'
+            '<input type="hidden" name="gen_email_letter" value="on">'
+            '<input type="hidden" name="gen_pdf_letter" value="on">'
+            '<input type="hidden" name="gen_cv" value="on">'
+            '<button class="success" type="submit" formtarget="_blank" title="Mark applied and create/update the job note including the cover letter.">Mark applied + cover letter</button>'
+            '</form>'
+        )
         # Identify application button + identified methods display.
         has_posting = bool(entry.get("posting"))
         apply_message_rta = _build_apply_message(row)
@@ -2818,6 +2838,7 @@ def render_ready_to_apply(
   <div class="row" style="margin-top:10px">
     {apply_identify}
     {apply_this}
+    {mark_applied}
     {open_telegram}
     {telegram_web}
     <a class="btn" href="{_e(job_page)}">Job page</a>
