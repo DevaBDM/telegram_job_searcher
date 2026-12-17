@@ -57,6 +57,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
+from urllib import request as _urlrequest
 
 from . import pipeline, tailor_models
 from .config import AppConfig
@@ -166,6 +167,9 @@ button.danger:hover { background: #4a2020; }
         border-radius: 999px; background: #223042; color: #9fc7f5; border: 1px solid #2c435c; }
 .chip.ok { background: #1e3a2a; color: #a6e3b8; border-color: #2c5a3f; }
 .chip.warn { background: #3a2f1e; color: #e6cf9a; border-color: #5a4a2c; }
+.apply-message { display: block; margin: 10px 0; padding: 10px 12px; border-radius: 6px;
+                 background: #1e2430; border: 1px solid #2c435c; color: #c7d2e0;
+                 font-size: 13px; line-height: 1.4; }
 .expired { color: #ff9b9b; }
 .soon { color: #ffd28a; }
 .none { color: #7d8792; }
@@ -1512,6 +1516,40 @@ def _action_form(
 # --------------------------------------------------------------------------- #
 # Pages
 # --------------------------------------------------------------------------- #
+def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
+    """Build the human-readable application note from stored apply details."""
+    if not row:
+        return ""
+    parts: list[str] = []
+    note = str(_value(row, "apply_note", "") or "").strip()
+    if note:
+        parts.append(note)
+    mode = str(_value(row, "apply_mode", "") or "").strip()
+    email = str(_value(row, "apply_email", "") or "").strip()
+    subject = str(_value(row, "apply_subject", "") or "").strip()
+    link = str(_value(row, "apply_link", "") or "").strip()
+    phone = str(_value(row, "apply_phone", "") or "").strip()
+    if email:
+        parts.append(f"Email: {email}" + (f" · Subject: {subject}" if subject else ""))
+    if link:
+        parts.append(f"Link: {link}")
+    if phone:
+        parts.append(f"Telegram phone: {phone}")
+    if mode == "button":
+        parts.append("Apply button: click manually")
+    elif mode == "in_person":
+        parts.append("In person: walk in to apply")
+    elif mode == "others":
+        parts.append("Other method: see note above")
+    elif mode == "email" and not email:
+        parts.append("Apply by email")
+    elif mode == "link" and not link:
+        parts.append("Apply via application link")
+    elif mode == "telegram" and not phone:
+        parts.append("Apply via Telegram")
+    return " · ".join(parts)
+
+
 def render_review(
     row: Optional[Mapping[str, Any]],
     *,
@@ -1544,6 +1582,9 @@ def render_review(
     in_person_count: int = 0,
     error: str = "",
     paused: bool = False,
+    has_posting: bool = False,
+    has_apply_details: bool = False,
+    apply_message: str = "",
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
     tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
@@ -2084,6 +2125,7 @@ def render_review(
     <input type="hidden" name="similar_ids" value="{_e(','.join(str(item) for item in similar_ids))}">
     <label class="posting-label" for="posting-input">Full job posting</label>
     <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
+    <span class="chip{' ok' if has_posting else ''}">{'Pasted ✓' if has_posting else 'Not pasted'}</span>
     <label class="posting-label" for="letter-structure">Cover letter structure (hint to the model)</label>
     <select id="letter-structure" name="letter_structure">
       <option value="body_only">Body only — just the core paragraph(s)</option>
@@ -2120,6 +2162,30 @@ def render_review(
           <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>
         </div>
       </section>
+      <section class="posting-action-group">
+        <span class="posting-group-label">Apply</span>
+        <div class="posting-action-buttons">
+          <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
+            {_token_input(token)}
+            <input type="hidden" name="view" value="{_e(view)}">
+            <input type="hidden" name="q" value="{_e(query)}">
+            <input type="hidden" name="channel" value="{_e(channel)}">
+            <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
+            <input type="hidden" name="action" value="apply_identify">
+            <button type="submit" formtarget="_blank"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
+          </form>
+          <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
+            {_token_input(token)}
+            <input type="hidden" name="view" value="{_e(view)}">
+            <input type="hidden" name="q" value="{_e(query)}">
+            <input type="hidden" name="channel" value="{_e(channel)}">
+            <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
+            <input type="hidden" name="action" value="apply_this_job">
+            <button type="submit" formtarget="_blank"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
+          </form>
+        </div>
+      </section>
+      {'<section class="posting-action-group"><span class="posting-group-label">Application note</span><div class="posting-action-buttons"><span class="apply-message">{_e(apply_message)}</span></div></section>' if apply_message else ''}
       <section class="posting-action-group research-group">
         <span class="posting-group-label">Research</span>
         <div class="posting-action-buttons">
@@ -3932,6 +3998,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
             message=message,
             undo_id=undo_id,
             paused=paused,
+            has_posting=bool(posting),
+            has_apply_details=bool(
+                row
+                and (
+                    str(_value(row, "apply_mode", "") or "") != "online"
+                    or str(_value(row, "apply_note", "") or "")
+                    or str(_value(row, "apply_email", "") or "")
+                    or str(_value(row, "apply_link", "") or "")
+                    or str(_value(row, "apply_phone", "") or "")
+                )
+            ),
+            apply_message=_build_apply_message(row),
         )
         self._send(200, body)
 
@@ -4283,6 +4361,92 @@ class ReviewHandler(BaseHTTPRequestHandler):
             message=params.get("msg", ""),
         )
 
+    # -------------------------------------------------------------- apply type
+
+    def _classify_apply_method(self, posting: str) -> dict[str, str]:
+        """Ask the local LLM to classify how this job should be applied.
+
+        Returns a dict with keys: type, message, email, subject, link, phone.
+        ``type`` is the single best type chosen by priority:
+        email > link > telegram > button > others > in_person.
+        ``message`` is a human-readable summary of everything identified
+        (e.g. "Apply by email: hr@example.com · Application link: https://...").
+        Falls back to ``online`` with an empty message if the LLM is
+        unreachable or returns garbage.
+        """
+        endpoint = (
+            os.environ.get("LLAMA_SERVER_URL", "http://127.0.0.1:1234/v1").rstrip("/")
+            + "/chat/completions"
+        )
+        model = os.environ.get("LLAMA_SERVER_MODEL", "local")
+        system = (
+            "You classify how a job posting should be applied for. "
+            "Return ONLY a JSON object with fields: types, message, email, subject, link, phone. "
+            "Valid types (in priority order): email, link, telegram, button, others, in_person. "
+            "types: a list of all applicable types found, sorted by the priority above. "
+            "message: a short human-readable summary of what was identified "
+            "(e.g. \"Apply by email: hr@example.com\", \"Application link: https://example.com/apply\", "
+            "\"Telegram: +251 91 123 4567\", \"In person at the office\", \"Not applicable\"). "
+            "email: the recipient email address if email applies, else empty string. "
+            "subject: a suggested email subject line if email applies, else empty string. "
+            "link: the application/form URL if link applies, else empty string. "
+            "phone: the phone number if telegram applies, else empty string. "
+            "Base your answer only on the posting text. Do not explain outside JSON."
+        )
+        user = (
+            "Job posting text:\n"
+            + posting[:12000]
+            + '\n\nClassify as JSON: {"types": ["..."], "message": "...", "email": "...", "subject": "...", "link": "...", "phone": "..."}'
+        )
+        payload = {
+            "model": model,
+            "temperature": 0,
+            "max_tokens": 160,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        }
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = _urlrequest.Request(
+            endpoint, data=data, headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        result: dict[str, str] = {
+            "type": "online",
+            "message": "",
+            "email": "",
+            "subject": "",
+            "link": "",
+            "phone": "",
+        }
+        priority = ["email", "link", "telegram", "button", "others", "in_person"]
+        try:
+            with _urlrequest.urlopen(req, timeout=30) as response:
+                parsed = json.loads(response.read().decode("utf-8", errors="replace"))
+            content = str(parsed["choices"][0]["message"]["content"])
+            start = content.find("{")
+            if start >= 0:
+                extracted, _end = json.JSONDecoder().raw_decode(content[start:])
+                types_list = extracted.get("types", []) or []
+                if isinstance(types_list, str):
+                    types_list = [t.strip() for t in types_list.split(",") if t.strip()]
+                # Pick the highest-priority type that the model listed.
+                chosen = "online"
+                for p in priority:
+                    if p in types_list:
+                        chosen = p
+                        break
+                result["type"] = chosen
+                result["message"] = str(extracted.get("message", "") or "").strip()
+                result["email"] = str(extracted.get("email", "") or "").strip()
+                result["subject"] = str(extracted.get("subject", "") or "").strip()
+                result["link"] = str(extracted.get("link", "") or "").strip()
+                result["phone"] = str(extracted.get("phone", "") or "").strip()
+        except Exception:
+            pass
+        return result
+
     def _action(self, path: str, form: Mapping[str, str], token: str) -> None:
         row_id = path[len("/job/") : -len("/action")]
         row = self._row(row_id)
@@ -4396,6 +4560,64 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     deadline=deadline, row_id=target,
                 )
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action == "apply_identify":
+            key = pipeline.state_key(row)
+            entry = pipeline.entry_for(key)
+            posting = _posting_text(
+                row, entry, self.server.last_postings.get(int(row["id"]), "")
+            ).strip()
+            if not posting:
+                self._json(400, {"ok": False, "error": "Paste the full job posting first before identifying."})
+                return
+            details = self._classify_apply_method(posting)
+            before_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id)
+            )
+            with self._store() as store:
+                store.set_apply_details(
+                    row["chat_id"], row["message_id"],
+                    details["type"], details["message"],
+                    details["email"], details["subject"],
+                    details["link"], details["phone"],
+                )
+            type_labels = {
+                "email": "by email",
+                "link": "via application link",
+                "button": "via Apply button (manual)",
+                "telegram": "via Telegram",
+                "others": "by other method",
+                "in_person": "in person",
+                "online": "online",
+            }
+            msg = f"Identified: {type_labels.get(details['type'], details['type'])}."
+            self._json(200, {
+                "ok": True,
+                "msg": msg,
+                "apply_type": details["type"],
+                "apply_message": details["message"],
+                "apply_email": details["email"],
+                "apply_subject": details["subject"],
+                "apply_link": details["link"],
+                "apply_phone": details["phone"],
+                "redirect": _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, row_id=current_id,
+                ),
+            })
+            return
+        if action == "apply_this_job":
+            # Placeholder: actual applying (open mailto:, open link, etc.)
+            # is implemented in a later step. For now it just acknowledges.
+            apply_mode = str(_value(row, "apply_mode", "") or "online")
+            apply_note = str(_value(row, "apply_note", "") or "")
+            apply_email = str(_value(row, "apply_email", "") or "")
+            apply_subject = str(_value(row, "apply_subject", "") or "")
+            msg = (
+                f"Apply requested for a {apply_mode} job."
+                + (f" Note: {apply_note}" if apply_note else "")
+            )
+            self._json(200, {"ok": True, "msg": msg})
             return
         if action == "undo_trash":
             # A single trash carries just this row id; "Trash all similar"
@@ -4589,6 +4811,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 name="jobsaver-check-documented",
             ).start()
             self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
+            return
+
+        if action == "apply":
+            # Placeholder: future automation will detect how to apply (email,
+            # form link, Telegram, apply button) and act accordingly. For now
+            # it does nothing but acknowledge the click.
+            self._json(200, {"ok": True, "msg": "Apply automation not wired up yet — click does nothing for now."})
             return
 
         if action not in {"tailor", "letter", "note", "note_applied", "note_update"}:

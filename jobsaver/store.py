@@ -156,6 +156,16 @@ class Store:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN remind_on TEXT")
         if "apply_mode" not in saved_columns:
             self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_mode TEXT")
+        if "apply_note" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_note TEXT")
+        if "apply_email" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_email TEXT")
+        if "apply_subject" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_subject TEXT")
+        if "apply_link" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_link TEXT")
+        if "apply_phone" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN apply_phone TEXT")
 
         audit_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
@@ -456,21 +466,59 @@ class Store:
             return cursor.rowcount > 0
 
     def set_apply_mode(self, chat_id: int, message_id: int, mode: str | None) -> bool:
-        """Record whether this job is applied for online or in person.
+        """Record how this job should be applied.
 
-        ``None``/anything other than in-person is stored as ``online`` so the
-        default is always an online application until the user marks it.
+        Accepted modes: ``email``, ``link``, ``button``, ``telegram``,
+        ``others``, ``in_person``. Anything else (or ``None``) is stored as
+        ``online`` so the default is always an online application until the
+        user marks it explicitly.
         """
-        normalized = (
-            "in_person"
-            if str(mode or "").strip().lower() in {"in_person", "in-person", "inperson", "in person"}
-            else "online"
-        )
+        raw = str(mode or "").strip().lower().replace("-", "_").replace(" ", "_")
+        valid = {"email", "link", "button", "telegram", "others", "in_person"}
+        normalized = raw if raw in valid else "online"
         with self._cursor() as cursor:
             cursor.execute(
                 "UPDATE saved_messages SET apply_mode = ? "
                 "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
                 (normalized, chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def set_apply_details(
+        self,
+        chat_id: int,
+        message_id: int,
+        mode: str | None,
+        note: str | None = None,
+        email: str | None = None,
+        subject: str | None = None,
+        link: str | None = None,
+        phone: str | None = None,
+    ) -> bool:
+        """Record how this job should be applied, plus the model's notes.
+
+        Stores the application type in ``apply_mode`` and the model's
+        human-readable message (and any extracted email/subject/link/phone)
+        in the dedicated columns so the job page can show them back to the user.
+        """
+        raw = str(mode or "").strip().lower().replace("-", "_").replace(" ", "_")
+        valid = {"email", "link", "button", "telegram", "others", "in_person"}
+        normalized = raw if raw in valid else "online"
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET apply_mode = ?, apply_note = ?, "
+                "apply_email = ?, apply_subject = ?, apply_link = ?, apply_phone = ? "
+                "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                (
+                    normalized,
+                    note or "",
+                    email or "",
+                    subject or "",
+                    link or "",
+                    phone or "",
+                    chat_id,
+                    message_id,
+                ),
             )
             return cursor.rowcount > 0
 
