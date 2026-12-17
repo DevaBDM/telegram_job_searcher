@@ -2477,8 +2477,8 @@ def render_in_person(
             )
         else:
             artifact_block = (
-                '<p class="sub">No tailored documents saved yet. Open the job page and use '
-                '“Tailor CV + cover letter”.</p>'
+                '<p class="sub">No tailored documents saved yet. Paste the full job posting '
+                'above and use “Tailor selected” to generate them, or open the job page.</p>'
             )
         mark_online = f'''
 <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
@@ -2487,6 +2487,26 @@ def render_in_person(
   <input type="hidden" name="return_view" value="in_person">
   <button name="action" value="set_online">Mark as online</button>
 </form>'''
+        # Paste + tailor: generate tailored documents straight from the
+        # in-person page without navigating back to Active first.
+        paste_tailor = (
+            f'<form method="post" action="/job/{_e(row_id)}/run" style="margin-top:8px">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="in_person">'
+            '<input type="hidden" name="return_view" value="in_person">'
+            '<input type="hidden" name="action" value="tailor">'
+            '<label style="display:block;font-size:12px;margin-bottom:4px">Paste full job posting</label>'
+            f'<textarea name="posting" placeholder="Paste the full job description here" '
+            'style="width:100%;min-height:70px"></textarea>'
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:6px">'
+            '<input type="checkbox" name="gen_cv" checked> CV</label>'
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px">'
+            '<input type="checkbox" name="gen_email_letter" checked> Email cover letter</label>'
+            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px">'
+            '<input type="checkbox" name="gen_pdf_letter" checked> PDF cover letter</label>'
+            '<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
+            'Tailor selected</button></form>'
+        )
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
         deep = telegram_deep_link(
             link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0))
@@ -2523,6 +2543,7 @@ def render_in_person(
     <dt>telegram</dt><dd>{link_cell}</dd>
   </dl>
   {artifact_block}
+  {paste_tailor}
   <div class="row" style="margin-top:10px">
     {open_telegram}
     {telegram_web}
@@ -4282,9 +4303,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _queue(
         self, view: str, query: str, channel: str, deadline: str = "",
         selected_id: str = "", include_tailored: bool = False,
+        include_in_person: bool = False,
     ) -> tuple[list[Any], int, int, int, int]:
         with self._store() as store:
-            active_rows = list(store.review_jobs(archived=False))
+            active_rows = list(store.review_jobs(
+                archived=False, include_in_person=include_in_person,
+            ))
             if view == "trash":
                 rows = list(store.trash_jobs())
             elif view == "focus":
@@ -4417,10 +4441,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
         undo_id: str = "",
         paused: bool = False,
         include_tailored: bool = False,
+        include_in_person: bool = False,
     ) -> None:
         rows, total_saved, total_archived, total_trashed, similar_count = self._queue(
             view, query, channel, deadline, selected_id=wanted_id,
             include_tailored=include_tailored,
+            include_in_person=include_in_person,
         )
         sidebar_view = "active" if view == "similar" else view
         sidebar_rows, *_ = self._queue(
@@ -4547,6 +4573,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         view = params.get("view") if params.get("view") in {"archive", "trash", "focus", "similar"} else "active"
         wanted_id = params.get("id", "")
         include_tailored = params.get("include_tailored") == "1"
+        include_in_person = False
         if not include_tailored and wanted_id and view in {"active", "similar"}:
             # Opening a specific tailored job (e.g. "Open this job" after a
             # tailor run) must not skip it just because Active hides tailored
@@ -4556,6 +4583,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 entry = pipeline.entry_for(pipeline.state_key(target))
                 if _existing_artifacts(entry):
                     include_tailored = True
+        # Opening a specific in-person job must not skip it just because
+        # Active hides in-person jobs by default.
+        if (
+            not include_in_person
+            and wanted_id
+            and view == "active"
+        ):
+            target = self._row(wanted_id)
+            if target is not None and str(
+                _value(target, "apply_mode", "") or ""
+            ) == "in_person":
+                include_in_person = True
         self._review_page(
             token,
             view=view,
@@ -4568,6 +4607,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             undo_id=params.get("undo", "") if _parse_undo_ids(params.get("undo", "")) else "",
             paused=params.get("done") == "1",
             include_tailored=include_tailored,
+            include_in_person=include_in_person,
         )
 
     def _in_person(self, params: Mapping[str, str], token: str) -> None:
@@ -4886,12 +4926,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
         else:
             view = "trash" if _value(row, "deleted_at", None) else ("archive" if _value(row, "archived_at", None) else "active")
         include_tailored = params.get("include_tailored") == "1"
+        include_in_person = False
         if not include_tailored and view in {"active", "similar"}:
             # A direct link to a tailored job must still open that job even
             # though Active hides tailored jobs by default.
             entry = pipeline.entry_for(pipeline.state_key(row))
             if _existing_artifacts(entry):
                 include_tailored = True
+        # A direct link to an in-person job must still open that job even
+        # though Active hides in-person jobs by default.
+        if view == "active" and str(_value(row, "apply_mode", "") or "") == "in_person":
+            include_in_person = True
         self._review_page(
             token,
             view=view,
@@ -4902,6 +4947,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             auto_open=params.get("open") == "1",
             message=params.get("msg", ""),
             include_tailored=include_tailored,
+            include_in_person=include_in_person,
         )
 
     # -------------------------------------------------------------- apply type

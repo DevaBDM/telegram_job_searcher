@@ -639,7 +639,10 @@ class Store:
         )
 
     def review_jobs(
-        self, null_first: bool = False, archived: bool = False
+        self,
+        null_first: bool = False,
+        archived: bool = False,
+        include_in_person: bool = False,
     ) -> list[sqlite3.Row]:
         """Saved posts in review order.
 
@@ -656,12 +659,15 @@ class Store:
         recently archived first. Archived posts never appear in the default
         review.
         """
+        in_person_exclusion = "" if include_in_person else (
+            "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person')"
+        )
         where = (
             " WHERE saved_messages.archived_at IS NOT NULL AND saved_messages.deleted_at IS NULL"
             if archived
             else " WHERE saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
                  "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
-                 "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person')"
+                 + in_person_exclusion
         )
         if archived:
             order = " ORDER BY saved_messages.archived_at DESC, saved_messages.id DESC"

@@ -641,6 +641,24 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Combine all for printing (PDF)", page)
         self.assertIn('name="action" value="combine_print"', page)
 
+    def test_render_in_person_offers_paste_and_tailor(self):
+        row = {
+            "id": 9, "chat_id": -1, "message_id": 2, "chat_title": "Alpha",
+            "deadline": "2026-12-01", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/2", "apply_mode": "in_person",
+            "matched": "Engineer", "archived_at": None,
+        }
+        page = web.render_in_person(
+            token="test", rows=[row], in_person_count=1, total_saved=1,
+        ).decode()
+        self.assertIn('action="/job/9/run"', page)
+        self.assertIn('name="posting"', page)
+        self.assertIn('name="action" value="tailor"', page)
+        self.assertIn('name="gen_cv"', page)
+        self.assertIn('name="gen_email_letter"', page)
+        self.assertIn('name="gen_pdf_letter"', page)
+        self.assertIn("Tailor selected", page)
+
     def test_render_ready_to_apply_lists_tailored_jobs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -826,6 +844,28 @@ class InPersonStoreTests(unittest.TestCase):
                     [int(item["id"]) for item in store.ready_to_apply_jobs()],
                     [int(online["id"])],
                 )
+
+    def test_review_jobs_includes_in_person_when_requested(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/1",
+                )
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=2, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/2",
+                )
+                store.set_apply_mode(-1, 2, "in_person")
+                # Default: in-person jobs are hidden from Active.
+                active_ids = {int(item["id"]) for item in store.review_jobs()}
+                self.assertEqual(active_ids, {1})
+                # With include_in_person=True, the in-person job shows too.
+                all_ids = {
+                    int(item["id"]) for item in store.review_jobs(include_in_person=True)
+                }
+                self.assertEqual(all_ids, {1, 2})
 
 
 class GeneratedFileCleanupTests(TempWork):
