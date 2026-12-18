@@ -900,6 +900,68 @@ class InPersonStoreTests(unittest.TestCase):
                 store.set_apply_mode(first["chat_id"], first["message_id"], None)
                 self.assertEqual(store.count_in_person(), 0)
 
+    def test_marking_an_in_person_job_applied_archives_it_out_of_the_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1001, chat_title="Alpha Jobs", message_id=7,
+                    message_date="2026-11-16T09:00:00+00:00", matched=["Acme"],
+                    mode="copy", link="https://t.me/alpha/7",
+                )
+                store.set_apply_mode(-1001, 7, "in_person")
+                row = dict(store.find_saved(-1001, 7))
+
+            outcome = pipeline.RunOutcome(
+                "agent_jobnote", [], 0, 0.1,
+                ["25 - Opportunities Pipeline/Jobs & Internships/Acme.md"],
+            )
+            with patch.object(pipeline, "note", return_value=outcome), patch.object(
+                pipeline, "safe_print", lambda *args, **kwargs: None
+            ), patch.object(pipeline, "WORK_DIR", Path(tmp) / "pipeline"), patch.object(
+                pipeline, "STATE_FILE", Path(tmp) / "state.json"
+            ), patch.object(pipeline, "INBOX_DIR", Path(tmp) / "inbox"):
+                run = web._Run("note", row["id"])
+                web._run_agent_locked(
+                    SimpleNamespace(database=str(database)), run, row, POSTING,
+                    "note", "applied", "2026-11-20",
+                )
+
+            with Store(database) as store:
+                self.assertEqual(store.in_person_jobs(), [])
+                self.assertEqual(store.count_in_person(), 0)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.review_jobs(archived=True)],
+                    [row["id"]],
+                )
+            self.assertEqual(run.status, "done")
+            self.assertIn("moved to Archive", run.summary)
+
+    def test_applied_in_person_job_is_archived_and_hidden_from_in_person_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link=None,
+                )
+                row = store.find_saved(-1, 1)
+                store.set_apply_mode(row["chat_id"], row["message_id"], "in_person")
+                self.assertEqual(store.count_in_person(), 1)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(row["id"])],
+                )
+
+                store.archive_saved(row["chat_id"], row["message_id"], archived=True)
+
+                self.assertEqual(store.count_in_person(), 0)
+                self.assertEqual(store.in_person_jobs(), [])
+                archived_ids = {
+                    int(item["id"]) for item in store.review_jobs(archived=True)
+                }
+                self.assertIn(int(row["id"]), archived_ids)
+
     def test_in_person_jobs_are_hidden_from_active_review_list(self):
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "jobs.sqlite3"

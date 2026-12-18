@@ -2578,7 +2578,6 @@ def render_in_person(
             '<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
             'Tailor selected</button></form>'
         )
-        archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
         deep = telegram_deep_link(
             link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0))
         )
@@ -2605,7 +2604,7 @@ def render_in_person(
 <article class="card in-person-card" data-job-id="{_e(row_id)}">
   <div class="row job-heading">
     <span class="channel">{_e(_value(row, "chat_title"))}</span>
-    <span class="chip warn">in person</span>{archived_chip}
+    <span class="chip warn">in person</span>
     <strong style="margin-left:6px">{_e(title)}</strong>
   </div>
   <dl class="meta" style="margin-top:8px">
@@ -2629,7 +2628,8 @@ def render_in_person(
         content = (
             '<div class="empty"><p>No in-person applications yet.</p>'
             '<p class="sub">Open a job from the review list and choose '
-            '“Mark as in-person application”. Jobs stay online unless you mark them.</p>'
+            '“Mark as in-person application”. Jobs stay online unless you mark them. '
+            'Applied in-person jobs are archived and leave this list.</p>'
             f'<p><a class="btn primary" href="{_e(back_to_active)}">Back to Active</a></p></div>'
         )
     body = f'''

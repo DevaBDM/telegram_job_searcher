@@ -538,7 +538,12 @@ class Store:
             return cursor.rowcount > 0
 
     def in_person_jobs(self) -> list[sqlite3.Row]:
-        """Jobs explicitly marked for an in-person application, active first."""
+        """Jobs explicitly marked for an in-person application.
+
+        Applied in-person jobs are archived (``archived_at`` set) and belong
+        to the Archive view; they are no longer listed in the in-person
+        window.
+        """
         return list(
             self._conn.execute(
                 "SELECT saved_messages.*, scan_audit.text AS post_text "
@@ -546,9 +551,9 @@ class Store:
                 "ON scan_audit.chat_id=saved_messages.chat_id "
                 "AND scan_audit.message_id=saved_messages.message_id "
                 "WHERE saved_messages.apply_mode = 'in_person' "
+                "AND saved_messages.archived_at IS NULL "
                 "AND saved_messages.deleted_at IS NULL "
-                "ORDER BY CASE WHEN saved_messages.archived_at IS NULL THEN 0 ELSE 1 END, "
-                "CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END, "
+                "ORDER BY CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END, "
                 "saved_messages.deadline, saved_messages.id DESC"
             )
         )
@@ -556,7 +561,8 @@ class Store:
     def count_in_person(self) -> int:
         row = self._conn.execute(
             "SELECT COUNT(*) AS n FROM saved_messages "
-            "WHERE apply_mode = 'in_person' AND deleted_at IS NULL"
+            "WHERE apply_mode = 'in_person' AND archived_at IS NULL "
+            "AND deleted_at IS NULL"
         ).fetchone()
         return int(row["n"]) if row else 0
 
