@@ -3217,7 +3217,7 @@ def render_run(
         clean_all_btn = ""
 
         move_desktop_btn = ""
-        if changed:
+        if changed and status == "done":
             move_desktop_btn = f'''
 <form method="post" action="/run/{run_id}/move-to-desktop" style="margin:8px 0">
   {_token_input(token)}
