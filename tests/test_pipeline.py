@@ -6,6 +6,7 @@ import asyncio
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -2490,6 +2491,111 @@ class CombinePrintPdfTests(unittest.TestCase):
             self.assertEqual(captured["out"].parent, tailored)
             self.assertTrue(captured["out"].is_file())
             self.assertIn(str(captured["out"]), fake.payload["msg"])
+
+
+class ParallelQueueTests(unittest.TestCase):
+    """Tailor (cloud) and job-note (local) runs must not serialize each other."""
+
+    def test_console_capture_sinks_are_per_thread(self):
+        from jobsaver import console
+
+        sink_a: list[str] = []
+        sink_b: list[str] = []
+        barrier = threading.Barrier(2, timeout=5)
+
+        def worker(items: list[str], text: str) -> None:
+            previous = console.set_sink(lambda *args, **kwargs: items.append(str(args[0])))
+            try:
+                barrier.wait()
+                for _ in range(20):
+                    console.safe_print(text)
+            finally:
+                console.reset_sink(previous)
+
+        with patch("builtins.print"):
+            threads = [
+                threading.Thread(target=worker, args=(sink_a, "tailor")),
+                threading.Thread(target=worker, args=(sink_b, "note")),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+        self.assertEqual(sink_a, ["tailor"] * 20)
+        self.assertEqual(sink_b, ["note"] * 20)
+
+    def test_tailor_and_note_runs_can_run_at_the_same_time(self):
+        entered = threading.Barrier(2, timeout=5)
+        errors: list[BaseException] = []
+
+        def fake_locked(config, run, row, body, action, *args, **kwargs):
+            entered.wait()
+
+        def launch(action: str) -> None:
+            run = web._Run(action, None)
+            try:
+                web._run_agent(SimpleNamespace(), run, None, "posting", action)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with patch.object(web, "_run_agent_locked", side_effect=fake_locked):
+            threads = [
+                threading.Thread(target=launch, args=("tailor",)),
+                threading.Thread(target=launch, args=("note",)),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=10)
+        # Both workers must reach the barrier together; a shared global lock
+        # would time it out and surface a BrokenBarrierError here.
+        self.assertEqual(errors, [])
+
+    def test_note_queue_promotes_while_tailor_queue_is_busy(self):
+        server = web.ReviewServer.__new__(web.ReviewServer)
+        server.runs = {}
+        server.tailor_queue = []
+        server.note_queue = []
+        server.active_tailor_run = "busy-tailor"
+        server.active_note_run = None
+        note = web._Run("note", 2)
+        note.action = "note"
+        note.task = {"action": "note"}
+        server.runs[note.id] = note
+        server.note_queue.append(note.id)
+        with patch.object(web.time, "monotonic", return_value=1.0):
+            promoted = web._promote_queue_locked(server, "note")
+        self.assertIsNotNone(promoted)
+        self.assertIs(promoted[0], note)
+        self.assertEqual(server.active_note_run, note.id)
+        self.assertIsNone(web._promote_queue_locked(server, "tailor"))
+
+    def test_artifact_snapshot_scopes_keep_tailor_and_note_separate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            notes = root / "notes"
+            notes.mkdir()
+            note = notes / "job.md"
+            note.write_text("x", encoding="utf-8")
+            letter = root / "letter.tex"
+            letter.write_text("x", encoding="utf-8")
+            with patch.object(pipeline, "LETTER", letter), patch.object(
+                pipeline, "LETTER_TEX", root / "missing-1"
+            ), patch.object(
+                pipeline, "LETTER_PDF", root / "missing-2"
+            ), patch.object(
+                pipeline, "CV_TEX", root / "missing-3"
+            ), patch.object(
+                pipeline, "CV_PDF", root / "missing-4"
+            ), patch.object(
+                pipeline, "NOTES_DIR", notes
+            ):
+                tailor_files = pipeline.snapshot_artifacts("tailor")
+                note_files = pipeline.snapshot_artifacts("note")
+        self.assertIn(letter, tailor_files)
+        self.assertNotIn(note, tailor_files)
+        self.assertIn(note, note_files)
+        self.assertNotIn(letter, note_files)
 
 
 if __name__ == "__main__":

@@ -59,6 +59,7 @@ from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
 from urllib import request as _urlrequest
 
+from . import console as console_module
 from . import pipeline, tailor_models
 from .config import AppConfig
 from .configfile import ConfigFileError, write_list, write_scalar
@@ -3502,22 +3503,26 @@ class _Run:
             }
 
 
-AGENT_LOCK = threading.Lock()
+# One lock per queue: a tailor run (cloud models) and a note run (local model)
+# never block each other, but two runs inside the same queue still serialize.
+TAILOR_LOCK = threading.Lock()
+NOTE_LOCK = threading.Lock()
 TELEGRAM_SESSION_LOCK = threading.Lock()
 FETCH_LOCK = TELEGRAM_SESSION_LOCK
 
 
-def _capture_into(run: _Run, original: Any) -> Any:
-    """Wrap pipeline.safe_print so the browser sees the agent's output too."""
+def _run_sink(run: _Run) -> Any:
+    """Thread-local sink that copies pipeline output into one run log."""
 
     def capture(*args: Any, **kwargs: Any) -> None:
         run.add(" ".join(str(arg) for arg in args))
-        try:
-            original(*args, **kwargs)
-        except Exception:  # noqa: BLE001 - a console problem must not kill the run
-            pass
 
     return capture
+
+
+def _bind_run_output(run: _Run) -> Any:
+    """Route this thread's console output into ``run``; return the old sink."""
+    return console_module.set_sink(_run_sink(run))
 
 
 def _resolve_posting(
@@ -3557,7 +3562,8 @@ def _run_agent(
     gen_pdf_letter: bool = True,
     gen_cv: bool = True,
 ) -> None:
-    with AGENT_LOCK:
+    lock = TAILOR_LOCK if action in {"tailor", "letter"} else NOTE_LOCK
+    with lock:
         _run_agent_locked(
             config, run, row, body, action, status, applied_date, similar_ids,
             gen_email_letter, gen_pdf_letter, gen_cv,
@@ -3578,7 +3584,7 @@ def _note_outcome_succeeded(outcome: pipeline.RunOutcome) -> bool:
 
 def _run_existing_check(run: _Run, posting: str) -> None:
     """Check the vault with jobnote's matcher, without invoking a model or writing."""
-    with AGENT_LOCK:
+    with NOTE_LOCK:
         run.add("Read-only jobnote match check; no model or note writes.")
         try:
             result = pipeline.check_existing(posting)
@@ -3640,9 +3646,8 @@ def _run_fetch(config: AppConfig, run: _Run) -> None:
     with FETCH_LOCK:
         handler = _RunLogHandler(run)
         root = logging.getLogger()
-        original_print = runner_module.safe_print
+        previous_sink = _bind_run_output(run)
         root.addHandler(handler)
-        runner_module.safe_print = _capture_into(run, original_print)
         run.add("Starting one scan pass for new jobs…")
         try:
             asyncio.run(JobSaver(config).run(once=True))
@@ -3655,7 +3660,7 @@ def _run_fetch(config: AppConfig, run: _Run) -> None:
             run.summary = f"Fetch failed: {exc}"
             run.add(f"ERROR: {exc}")
         finally:
-            runner_module.safe_print = original_print
+            console_module.reset_sink(previous_sink)
             root.removeHandler(handler)
 
 
@@ -3664,9 +3669,8 @@ def _run_audit_range(config: AppConfig, run: _Run, start: datetime, end: datetim
     with FETCH_LOCK:
         handler = _RunLogHandler(run)
         root = logging.getLogger()
-        original_print = runner_module.safe_print
+        previous_sink = _bind_run_output(run)
         root.addHandler(handler)
-        runner_module.safe_print = _capture_into(run, original_print)
         saver = JobSaver(config)
         try:
             run.add(f"Auditing Telegram posts from {start.date()} through {end.date()}…")
@@ -3684,7 +3688,7 @@ def _run_audit_range(config: AppConfig, run: _Run, start: datetime, end: datetim
                 saver.store.close()
             except Exception:  # noqa: BLE001
                 pass
-            runner_module.safe_print = original_print
+            console_module.reset_sink(previous_sink)
             root.removeHandler(handler)
 
 
@@ -3751,13 +3755,15 @@ def _run_agent_locked(
     gen_pdf_letter: bool = True,
     gen_cv: bool = True,
 ) -> None:
-    original = pipeline.safe_print
-    pipeline.safe_print = _capture_into(run, original)
-    title = _value(row, "chat_title") if row is not None else "pasted post"
-    msg_id = _value(row, "message_id") if row is not None else "-"
-    pipeline.safe_print("─" * 60)
-    pipeline.safe_print(f"▶ {action} · {title} #{msg_id}")
+    previous_sink: Any = None
+    bound = False
     try:
+        previous_sink = _bind_run_output(run)
+        bound = True
+        title = _value(row, "chat_title") if row is not None else "pasted post"
+        msg_id = _value(row, "message_id") if row is not None else "-"
+        pipeline.safe_print("─" * 60)
+        pipeline.safe_print(f"▶ {action} · {title} #{msg_id}")
         key = pipeline.state_key(row) if row is not None else None
         entry = pipeline.entry_for(key) if key else {}
         path, error = _resolve_posting(row, entry, body)
@@ -3919,7 +3925,8 @@ def _run_agent_locked(
         run.status = "failed"
         run.summary = f"failed: {exc}"
     finally:
-        pipeline.safe_print = original
+        if bound:
+            console_module.reset_sink(previous_sink)
         pipeline.safe_print("─" * 60)
 
 

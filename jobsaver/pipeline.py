@@ -36,6 +36,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -68,6 +69,10 @@ STATE_FILE = WORK_DIR / "state.json"
 
 NOTES_DIR = PIPELINE_DIR / "Jobs & Internships"
 CAREER_DIR = VAULT_ROOT / "15 - Career & Portfolio"
+
+# Guard shared files written while a tailor run and a note run overlap.
+_STATE_LOCK = threading.RLock()
+_INBOX_LOCK = threading.Lock()
 CV_PDF = CAREER_DIR / "documents" / "pdf" / "CV_Dawit_Berhan.pdf"
 CV_TEX = CAREER_DIR / "documents" / "CV" / "CV_Dawit_Berhan.tex"
 LETTER = CAREER_DIR / "documents" / "CoverLetters" / "cover_letter_Dawit_Berhan.md"
@@ -195,13 +200,17 @@ def write_posting(
     INBOX_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     base = f"{stamp}-{slugify(first_line(body))}"
-    path = INBOX_DIR / f"{base}.md"
-    counter = 2
-    while path.exists():
-        path = INBOX_DIR / f"{base}-{counter}.md"
-        counter += 1
-    path.write_text(body, encoding="utf-8")
-    return path
+    with _INBOX_LOCK:
+        path = INBOX_DIR / f"{base}.md"
+        counter = 2
+        while True:
+            try:
+                with path.open("x", encoding="utf-8") as handle:
+                    handle.write(body)
+                return path
+            except FileExistsError:
+                path = INBOX_DIR / f"{base}-{counter}.md"
+                counter += 1
 
 
 def read_posting(path: Path) -> str:
@@ -235,15 +244,21 @@ class RunOutcome:
         return f"{self.agent}: {state} in {self.seconds:.0f}s"
 
 
-def snapshot_artifacts() -> dict[Path, float]:
-    """Modification times of everything the agents can produce."""
+def snapshot_artifacts(scope: str = "all") -> dict[Path, float]:
+    """Modification times of what agents can produce.
+
+    ``scope`` keeps concurrent agents from seeing each other's files:
+    ``"tailor"`` watches letters and CVs, ``"note"`` watches vault notes, and
+    ``"all"`` watches everything.
+    """
     seen: dict[Path, float] = {}
-    for path in (LETTER, LETTER_TEX, LETTER_PDF, CV_TEX, CV_PDF):
-        try:
-            seen[path] = path.stat().st_mtime
-        except OSError:
-            continue
-    if NOTES_DIR.is_dir():
+    if scope in {"all", "tailor"}:
+        for path in (LETTER, LETTER_TEX, LETTER_PDF, CV_TEX, CV_PDF):
+            try:
+                seen[path] = path.stat().st_mtime
+            except OSError:
+                continue
+    if scope in {"all", "note"} and NOTES_DIR.is_dir():
         for note in NOTES_DIR.glob("*.md"):
             try:
                 seen[note] = note.stat().st_mtime
@@ -952,6 +967,7 @@ def _run(
     *,
     title: str,
     process_hook: Any = None,
+    scope: str = "all",
 ) -> tuple[int, float, list[str], list[str]]:
     """Run one agent, streaming its output.
 
@@ -959,7 +975,7 @@ def _run(
     kept so the caller can read the agent's own ``EXISTS``/``DUPLICATE`` verdict
     after a stream that has already scrolled past.
     """
-    before = snapshot_artifacts()
+    before = snapshot_artifacts(scope)
     started = time.monotonic()
     lines: list[str] = []
 
@@ -1001,7 +1017,7 @@ def _run(
     code = process.wait()
     seconds = time.monotonic() - started
 
-    after = snapshot_artifacts()
+    after = snapshot_artifacts(scope)
     changed = _changed(before, after)
 
     safe_print("─" * 72)
@@ -1013,7 +1029,7 @@ def _run(
 
 
 def _ensure_agent_context(
-    agent: str, directory: Path, *, refresh: bool = False
+    agent: str, directory: Path, *, refresh: bool = False, scope: str = "all"
 ) -> RunOutcome | None:
     """Report preparation status and rebuild a stale agent context if needed."""
     chat = directory / "chat.py"
@@ -1071,6 +1087,7 @@ def _ensure_agent_context(
         command,
         directory,
         title=f"{agent} — refresh preparation",
+        scope=scope,
     )
     return RunOutcome(agent, command, code, seconds, changed, output=output)
 
@@ -1087,7 +1104,7 @@ def tailor(
     gen_cv: bool = True,
 ) -> RunOutcome:
     """Run ``agent_tailer/run.py`` on one posting file (documents are its call)."""
-    preparation = _ensure_agent_context("agent_tailer", TAILER_DIR)
+    preparation = _ensure_agent_context("agent_tailer", TAILER_DIR, scope="tailor")
     if preparation is not None and not preparation.ok:
         return preparation
     command = [python_executable(), "run.py", "--posting", str(posting)]
@@ -1110,6 +1127,7 @@ def tailor(
         TAILER_DIR,
         title=title,
         process_hook=process_hook,
+        scope="tailor",
     )
     return RunOutcome("agent_tailer", list(command), code, seconds, changed, output=output)
 
@@ -1136,7 +1154,7 @@ def note(
     ``update=True`` passes ``--update``: the agent may rewrite the note that
     already covers this posting instead of refusing with ``EXISTS``.
     """
-    preparation = _ensure_agent_context("agent_jobnote", JOBNOTE_DIR)
+    preparation = _ensure_agent_context("agent_jobnote", JOBNOTE_DIR, scope="note")
     if preparation is not None and not preparation.ok:
         return preparation
     command = [python_executable(), "run.py", "--posting", str(posting)]
@@ -1166,6 +1184,7 @@ def note(
             + (" (update if exists)" if update_if_exists else "")
         ),
         process_hook=process_hook,
+        scope="note",
     )
     return RunOutcome("agent_jobnote", list(command), code, seconds, changed, output=output)
 
@@ -1279,26 +1298,43 @@ def state_key(row: Mapping[str, Any]) -> str:
 
 
 def load_state() -> dict[str, dict[str, Any]]:
-    try:
-        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    with _STATE_LOCK:
+        try:
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
     return data if isinstance(data, dict) else {}
 
 
 def save_state(state: Mapping[str, dict[str, Any]]) -> None:
-    WORK_DIR.mkdir(parents=True, exist_ok=True)
-    STATE_FILE.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    """Write the state file atomically so concurrent runs never see half of it."""
+    payload = json.dumps(state, indent=2, sort_keys=True)
+    with _STATE_LOCK:
+        WORK_DIR.mkdir(parents=True, exist_ok=True)
+        temporary = STATE_FILE.with_name(
+            f"{STATE_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            temporary.write_text(payload, encoding="utf-8")
+            os.replace(temporary, STATE_FILE)
+        finally:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def record(key: str, **fields: Any) -> dict[str, dict[str, Any]]:
-    state = load_state()
-    entry = dict(state.get(key) or {})
-    entry.update(fields)
-    entry["updated_at"] = datetime.now().isoformat(timespec="seconds")
-    state[key] = entry
-    save_state(state)
-    return state
+    # Read-modify-write under one lock: a tailor run and a note run may record
+    # for different keys at the same moment.
+    with _STATE_LOCK:
+        state = load_state()
+        entry = dict(state.get(key) or {})
+        entry.update(fields)
+        entry["updated_at"] = datetime.now().isoformat(timespec="seconds")
+        state[key] = entry
+        save_state(state)
+        return state
 
 
 def entry_for(key: str) -> dict[str, Any]:

@@ -8,6 +8,30 @@ Every user-facing line goes through here so output can never crash the run.
 from __future__ import annotations
 
 import sys
+import threading
+from typing import Any
+
+# Optional per-thread capture sink.  Web runs bind a sink on their own worker
+# thread so that several agents (for example a cloud tailor run and a local
+# note run) can stream output at the same time without overwriting a global
+# ``safe_print`` hook.  Other threads keep printing to the console as before.
+_THREAD_STATE = threading.local()
+
+
+def current_sink() -> Any:
+    return getattr(_THREAD_STATE, "sink", None)
+
+
+def set_sink(sink: Any) -> Any:
+    """Bind ``sink`` for the current thread and return the previous sink."""
+    previous = getattr(_THREAD_STATE, "sink", None)
+    _THREAD_STATE.sink = sink
+    return previous
+
+
+def reset_sink(previous: Any) -> None:
+    """Restore the sink returned by :func:`set_sink`."""
+    _THREAD_STATE.sink = previous
 
 
 def configure_output() -> None:
@@ -24,7 +48,18 @@ def configure_output() -> None:
 
 
 def safe_print(*args, **kwargs) -> None:
-    """``print`` that degrades to ASCII instead of raising on odd consoles."""
+    """``print`` that degrades to ASCII instead of raising on odd consoles.
+
+    When the current thread has a capture sink bound (see :func:`set_sink`),
+    the line is handed to it first.  That keeps concurrent agent runs' output
+    separate without a process-wide monkey-patch.
+    """
+    sink = getattr(_THREAD_STATE, "sink", None)
+    if sink is not None:
+        try:
+            sink(*args, **kwargs)
+        except Exception:  # noqa: BLE001 - a broken sink must not kill the run
+            pass
     try:
         print(*args, **kwargs)
     except UnicodeEncodeError:
