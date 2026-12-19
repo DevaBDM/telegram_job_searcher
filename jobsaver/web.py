@@ -2885,6 +2885,20 @@ def render_ready_to_apply(
             '<button class="success" type="submit" formtarget="_blank" title="Mark applied and create/update the job note including the cover letter.">Mark applied + cover letter</button>'
             '</form>'
         )
+        # Drop a job the user no longer wants to apply for.  This is the same
+        # Trash action as the review page (it also removes the tailored files),
+        # but it returns to Ready to apply instead of the review list.
+        trash_job = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; margin:0;"'
+            ' onsubmit="return confirm(\'Move this job to Trash? It will leave Ready to apply, '
+            'and its tailored files will be deleted. You can restore the job from Trash, '
+            'but not the files.\')">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            '<button class="danger" name="action" value="delete">Trash job (not applying)</button>'
+            '</form>'
+        )
         # Identify application button + identified methods display.
         has_posting = bool(entry.get("posting"))
         apply_message_rta = _build_apply_message(row)
@@ -2925,6 +2939,7 @@ def render_ready_to_apply(
     <a class="btn" href="{_e(job_page)}">Job page</a>
     {mark_online}
     {mark_in_person}
+    {trash_job}
   </div>
   {_apply_details_html(apply_message_rta, apply_error)}
 </article>''')
@@ -6109,6 +6124,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
             else:
                 self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
                 return
+
+        # Removing a job from Ready to apply should return to that list, not
+        # to the Active review card of a neighbouring post.
+        if form.get("return_view") == "ready_to_apply" and action in {
+            "delete", "delete_open", "archive", "archive_open"
+        }:
+            query_args = {"msg": message or "Removed from Ready to apply."}
+            destination = _ready_to_apply_query(token) + "&" + urlencode(query_args)
+            self._json(200, {"ok": True, "msg": message, "redirect": destination})
+            return
 
         # A multi-post action can remove the next post as well (it was part of
         # the same similar group).  Resolve to whatever is still in the view so

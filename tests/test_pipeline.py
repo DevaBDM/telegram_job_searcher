@@ -851,6 +851,22 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('formtarget="_blank"', page)
         self.assertIn("Mark applied + cover letter", page)
 
+    def test_render_ready_to_apply_has_trash_job_button(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": "email",
+            "apply_email": "hr@example.com", "matched": "Engineer",
+            "archived_at": None,
+        }
+        page = web.render_ready_to_apply(
+            token="test", rows=[row], ready_to_apply_count=1, total_saved=1,
+        ).decode()
+        self.assertIn('name="action" value="delete"', page)
+        self.assertIn("Trash job (not applying)", page)
+        self.assertIn('name="return_view" value="ready_to_apply"', page)
+        self.assertIn("Move this job to Trash?", page)
+
     def test_view_tabs_includes_ready_to_apply(self):
         tabs = web._view_tabs(
             token="tok", view="active", ready_to_apply_count=3,
@@ -2845,6 +2861,30 @@ class TrashSimilarUndoTests(TempWork):
             with Store(database) as store:
                 self.assertEqual(store.count_trashed(), 0)
                 self.assertEqual(store.count_saved(), 2)
+
+
+    def test_trash_from_ready_to_apply_returns_to_that_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed_group(tmp, 2)
+            target = rows[0]
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{target['id']}/action",
+                {
+                    "view": "ready_to_apply", "return_view": "ready_to_apply",
+                    "q": "", "channel": "", "filter_deadline": "",
+                    "action": "delete",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            redirect = fake.payload["redirect"]
+            self.assertTrue(redirect.startswith("/ready-to-apply?"))
+            self.assertIn("Moved to Trash", self._query_value(redirect, "msg"))
+            with Store(database) as store:
+                self.assertEqual(store.count_trashed(), 1)
+                self.assertEqual(store.count_saved(), 1)
 
 
 class TrashPaginationTests(TempWork):
