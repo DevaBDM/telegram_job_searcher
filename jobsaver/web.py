@@ -2631,6 +2631,20 @@ def render_in_person(
   <input type="hidden" name="return_view" value="in_person">
   <button class="success" name="action" value="in_person_applied">Mark applied (in person)</button>
 </form>'''
+        # Drop a job the user no longer wants to apply for.  Same Trash action
+        # as the review page (it also removes the tailored files), but it
+        # returns to the in-person list.
+        trash_job = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; margin:0;"'
+            ' onsubmit="return confirm(\'Move this in-person job to Trash? It will leave the '
+            'in-person list, and its tailored files will be deleted. You can restore the job '
+            'from Trash, but not the files.\')">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="in_person">'
+            '<input type="hidden" name="return_view" value="in_person">'
+            '<button class="danger" name="action" value="delete">Trash job (not applying)</button>'
+            '</form>'
+        )
         # A dual job can be applied online first; it stays here until the
         # in-person application is finished explicitly.
         online_applied_chip = (
@@ -2679,6 +2693,7 @@ def render_in_person(
     <a class="btn" href="{_e(job_page)}">Job page</a>
     {mark_applied_in_person}
     {remove_in_person}
+    {trash_job}
   </div>
 </article>''')
 
@@ -6125,13 +6140,22 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._json(400, {"ok": False, "error": f"Unknown action {action!r}."})
                 return
 
-        # Removing a job from Ready to apply should return to that list, not
-        # to the Active review card of a neighbouring post.
-        if form.get("return_view") == "ready_to_apply" and action in {
+        # Removing a job from Ready to apply or In person should return to
+        # that list, not to the Active review card of a neighbouring post.
+        return_view = form.get("return_view", "")
+        if return_view in {"ready_to_apply", "in_person"} and action in {
             "delete", "delete_open", "archive", "archive_open"
         }:
-            query_args = {"msg": message or "Removed from Ready to apply."}
-            destination = _ready_to_apply_query(token) + "&" + urlencode(query_args)
+            list_url = (
+                _ready_to_apply_query(token)
+                if return_view == "ready_to_apply"
+                else _in_person_query(token)
+            )
+            list_name = (
+                "Ready to apply" if return_view == "ready_to_apply" else "the in-person list"
+            )
+            query_args = {"msg": message or f"Removed from {list_name}."}
+            destination = list_url + "&" + urlencode(query_args)
             self._json(200, {"ok": True, "msg": message, "redirect": destination})
             return
 

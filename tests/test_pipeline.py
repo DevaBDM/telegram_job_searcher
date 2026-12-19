@@ -638,6 +638,8 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Open in Telegram", page)
         self.assertNotIn("Open in Telegram (o)", page)
         self.assertNotIn('id="act-open"', page)
+        self.assertIn('name="action" value="delete"', page)
+        self.assertIn("Trash job (not applying)", page)
         self.assertIn('href="tg://resolve?domain=alpha&amp;post=2"', page)
         self.assertIn('href="/job/9?t=test"', page)
         self.assertIn("Job page", page)
@@ -2889,6 +2891,37 @@ class TrashSimilarUndoTests(TempWork):
             with Store(database) as store:
                 self.assertEqual(store.count_trashed(), 1)
                 self.assertEqual(store.count_saved(), 1)
+
+    def test_trash_from_in_person_returns_to_that_list_and_cleans_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed_group(tmp, 2)
+            target = rows[0]
+            with Store(database) as store:
+                store.set_apply_mode(target["chat_id"], target["message_id"], "in_person")
+            fake = self.FakeHandler(database)
+            with patch.object(
+                web, "_clean_job_generated_files", return_value=["old.pdf"]
+            ) as clean:
+                web.ReviewHandler._action(
+                    fake,
+                    f"/job/{target['id']}/action",
+                    {
+                        "view": "in_person", "return_view": "in_person",
+                        "q": "", "channel": "", "filter_deadline": "",
+                        "action": "delete",
+                    },
+                    "tok",
+                )
+            self.assertEqual(fake.code, 200)
+            redirect = fake.payload["redirect"]
+            self.assertTrue(redirect.startswith("/in-person?"))
+            msg = self._query_value(redirect, "msg")
+            self.assertIn("Moved to Trash", msg)
+            self.assertIn("Removed 1 generated file(s)", msg)
+            clean.assert_called_once()
+            with Store(database) as store:
+                self.assertEqual(store.count_trashed(), 1)
+                self.assertEqual(store.count_in_person(), 0)
 
 
 class TrashPaginationTests(TempWork):
