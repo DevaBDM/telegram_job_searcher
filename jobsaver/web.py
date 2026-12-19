@@ -1971,13 +1971,39 @@ def render_review(
     similar_ids = list(_value(row, "_similar_ids", []) or [])
     has_similars = len(similar_ids) > 1
     apply_mode = str(_value(row, "apply_mode", "") or "online")
-    apply_chip = '<span class="chip warn">in person</span>' if apply_mode == "in_person" else ""
-    apply_mode_control = "" if trashed else _action_form(
-        row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-        action="set_online" if apply_mode == "in_person" else "set_in_person",
-        label="Mark as online application" if apply_mode == "in_person" else "Mark as in-person application",
-        button_id="act-apply-mode", kind="accent",
+    also_in_person = bool(_value(row, "in_person", 0))
+    apply_chip = (
+        '<span class="chip warn">in person</span>'
+        if apply_mode == "in_person" or also_in_person
+        else ""
     )
+    if trashed:
+        apply_mode_control = ""
+    elif apply_mode == "in_person":
+        apply_mode_control = _action_form(
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+            action="set_online", label="Mark as online application",
+            button_id="act-apply-mode", kind="accent",
+        )
+    elif also_in_person:
+        apply_mode_control = _action_form(
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+            action="clear_in_person", label="Remove from in-person list",
+            button_id="act-apply-mode", kind="accent",
+        )
+    else:
+        apply_mode_control = (
+            _action_form(
+                row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+                action="set_in_person", label="Mark as in-person application",
+                button_id="act-apply-mode", kind="accent",
+            )
+            + _action_form(
+                row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+                action="also_in_person", label="Also list in person (keep online)",
+                button_id="act-apply-also", kind="accent",
+            )
+        )
     archive_label = (
         "Restore this post only" if archived and has_similars
         else "Restore + open next (z)" if archived
@@ -2551,12 +2577,26 @@ def render_in_person(
                 '<p class="sub">No tailored documents saved yet. Paste the full job posting '
                 'above and use “Tailor selected” to generate them, or open the job page.</p>'
             )
-        mark_online = f'''
+        apply_mode = str(_value(row, "apply_mode", "") or "")
+        if apply_mode == "in_person":
+            # In-person-only job: switching to online drops the in-person
+            # application entirely.
+            remove_in_person = f'''
 <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="set_online">Mark as online</button>
+  <button name="action" value="set_online">Mark as online application</button>
+</form>'''
+        else:
+            # Dual job (online + in person): removing the in-person flag keeps
+            # the online application method and its Ready to apply entry.
+            remove_in_person = f'''
+<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="in_person">
+  <input type="hidden" name="return_view" value="in_person">
+  <button name="action" value="clear_in_person">Remove from in-person list</button>
 </form>'''
         # Paste + tailor: generate tailored documents straight from the
         # in-person page without navigating back to Active first.
@@ -2577,6 +2617,20 @@ def render_in_person(
             '<input type="checkbox" name="gen_pdf_letter" checked> PDF cover letter</label>'
             '<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
             'Tailor selected</button></form>'
+        )
+        mark_applied_in_person = f'''
+<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex"
+      onsubmit="return confirm('Mark this in-person application as applied? It will leave the in-person list and move to Archive.')">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="in_person">
+  <input type="hidden" name="return_view" value="in_person">
+  <button class="success" name="action" value="in_person_applied">Mark applied (in person)</button>
+</form>'''
+        # A dual job can be applied online first; it stays here until the
+        # in-person application is finished explicitly.
+        online_applied_chip = (
+            '<span class="chip ok">online applied</span>'
+            if _value(row, "archived_at", None) else ""
         )
         deep = telegram_deep_link(
             link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0))
@@ -2604,7 +2658,7 @@ def render_in_person(
 <article class="card in-person-card" data-job-id="{_e(row_id)}">
   <div class="row job-heading">
     <span class="channel">{_e(_value(row, "chat_title"))}</span>
-    <span class="chip warn">in person</span>
+    <span class="chip warn">in person</span>{online_applied_chip}
     <strong style="margin-left:6px">{_e(title)}</strong>
   </div>
   <dl class="meta" style="margin-top:8px">
@@ -2618,7 +2672,8 @@ def render_in_person(
     {open_telegram}
     {telegram_web}
     <a class="btn" href="{_e(job_page)}">Job page</a>
-    {mark_online}
+    {mark_applied_in_person}
+    {remove_in_person}
   </div>
 </article>''')
 
@@ -2737,9 +2792,12 @@ def render_ready_to_apply(
                 '“Tailor CV + cover letter”.</p>'
             )
         apply_mode = str(_value(row, "apply_mode", "") or "online")
+        also_in_person = bool(_value(row, "in_person", 0))
         apply_chip = (
             f'<span class="chip warn">{_e(apply_mode)}</span>' if apply_mode != "online" else ""
         )
+        if also_in_person and apply_mode != "in_person":
+            apply_chip += '<span class="chip warn">in person</span>'
         deep = telegram_deep_link(
             link, int(_value(row, "chat_id", 0)), int(_value(row, "message_id", 0))
         )
@@ -2780,15 +2838,32 @@ def render_ready_to_apply(
             '</form>'
             if apply_mode == "in_person" else ""
         )
-        mark_in_person = (
-            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
-            f'{_token_input(token)}'
-            '<input type="hidden" name="view" value="ready_to_apply">'
-            '<input type="hidden" name="return_view" value="ready_to_apply">'
-            '<button name="action" value="set_in_person" kind="accent">Mark as in-person application</button>'
-            '</form>'
-            if apply_mode != "in_person" else ""
-        )
+        mark_in_person = ""
+        if apply_mode != "in_person":
+            if also_in_person:
+                mark_in_person = (
+                    f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+                    f'{_token_input(token)}'
+                    '<input type="hidden" name="view" value="ready_to_apply">'
+                    '<input type="hidden" name="return_view" value="ready_to_apply">'
+                    '<button name="action" value="clear_in_person" kind="accent">Remove from in-person list</button>'
+                    '</form>'
+                )
+            else:
+                mark_in_person = (
+                    f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+                    f'{_token_input(token)}'
+                    '<input type="hidden" name="view" value="ready_to_apply">'
+                    '<input type="hidden" name="return_view" value="ready_to_apply">'
+                    '<button name="action" value="set_in_person" kind="accent">Mark as in-person application</button>'
+                    '</form>'
+                    f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+                    f'{_token_input(token)}'
+                    '<input type="hidden" name="view" value="ready_to_apply">'
+                    '<input type="hidden" name="return_view" value="ready_to_apply">'
+                    '<button name="action" value="also_in_person" kind="accent">Also list in person (keep online)</button>'
+                    '</form>'
+                )
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
         # Mark applied + include cover letter button (opens run in new tab).
         mark_applied = (
@@ -5346,6 +5421,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 include_tailored=include_tailored,
             )
             with self._store() as store:
+                # These are explicit single-mode choices: "in person only" or
+                # "online only", so clear the dual-mode flag as well.  Clear
+                # the flag before setting the mode, because clearing converts
+                # an in-person-only row to online.
+                store.set_in_person_flag(row["chat_id"], row["message_id"], False)
                 store.set_apply_mode(row["chat_id"], row["message_id"], mode)
             msg = (
                 "Marked as an in-person application."
@@ -5366,6 +5446,49 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     token, view=view, query=query, channel=channel,
                     deadline=deadline, include_tailored=include_tailored, row_id=target,
                 )
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action == "also_in_person":
+            # Keep the online application method and add the in-person
+            # opportunity, so the job appears in both Ready to apply and
+            # In person.
+            with self._store() as store:
+                store.set_in_person_flag(row["chat_id"], row["message_id"], True)
+            msg = "Also marked as an in-person application."
+            if form.get("return_view") == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            else:
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=current_id,
+                )
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action == "clear_in_person":
+            with self._store() as store:
+                store.set_in_person_flag(row["chat_id"], row["message_id"], False)
+            msg = "Removed from the in-person list."
+            if form.get("return_view") == "in_person":
+                destination = _in_person_query(token)
+            elif form.get("return_view") == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            else:
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=current_id,
+                )
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action == "in_person_applied":
+            # Explicitly finish the in-person opportunity.  Only this action
+            # removes a job from the In person window; marking the online
+            # application applied (which archives the job) leaves it there.
+            with self._store() as store:
+                store.mark_in_person_applied(row["chat_id"], row["message_id"])
+            msg = "Marked applied in person — removed from the in-person list and archived."
+            destination = _in_person_query(token)
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
         if action == "combine_print":

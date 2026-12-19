@@ -44,6 +44,8 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     focus_at     TEXT,
     remind_on    TEXT,
     apply_mode   TEXT,
+    in_person    INTEGER NOT NULL DEFAULT 0,
+    in_person_applied_at TEXT,
     archived_at  TEXT,
     deleted_at   TEXT,
     saved_at     TEXT NOT NULL,
@@ -173,6 +175,14 @@ class Store:
         if "apply_single_pdf" not in saved_columns:
             self._conn.execute(
                 "ALTER TABLE saved_messages ADD COLUMN apply_single_pdf INTEGER NOT NULL DEFAULT 0"
+            )
+        if "in_person" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN in_person INTEGER NOT NULL DEFAULT 0"
+            )
+        if "in_person_applied_at" not in saved_columns:
+            self._conn.execute(
+                "ALTER TABLE saved_messages ADD COLUMN in_person_applied_at TEXT"
             )
 
         audit_columns = {
@@ -467,10 +477,21 @@ class Store:
         ``--archive`` lists exactly the posts archived this way.
         """
         with self._cursor() as cursor:
-            cursor.execute(
-                "UPDATE saved_messages SET archived_at = ? WHERE chat_id = ? AND message_id = ?",
-                (_now() if archived else None, chat_id, message_id),
-            )
+            if archived:
+                cursor.execute(
+                    "UPDATE saved_messages SET archived_at = ? "
+                    "WHERE chat_id = ? AND message_id = ?",
+                    (_now(), chat_id, message_id),
+                )
+            else:
+                # Restoring puts the job back in every flow it belongs to,
+                # including the in-person window if it was done there.
+                cursor.execute(
+                    "UPDATE saved_messages SET archived_at = NULL, "
+                    "in_person_applied_at = NULL "
+                    "WHERE chat_id = ? AND message_id = ?",
+                    (chat_id, message_id),
+                )
             return cursor.rowcount > 0
 
     def set_apply_mode(self, chat_id: int, message_id: int, mode: str | None) -> bool:
@@ -520,7 +541,9 @@ class Store:
             cursor.execute(
                 "UPDATE saved_messages SET apply_mode = ?, apply_note = ?, "
                 "apply_email = ?, apply_subject = ?, apply_link = ?, apply_phone = ?, "
-                "apply_credentials = ?, apply_single_pdf = ? "
+                "apply_credentials = ?, apply_single_pdf = ?, "
+                "in_person = CASE WHEN apply_mode = 'in_person' AND ? <> 'in_person' "
+                "THEN 1 ELSE in_person END "
                 "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
                 (
                     normalized,
@@ -531,18 +554,61 @@ class Store:
                     phone or "",
                     1 if credentials else 0,
                     1 if single_pdf else 0,
+                    normalized,
                     chat_id,
                     message_id,
                 ),
             )
             return cursor.rowcount > 0
 
-    def in_person_jobs(self) -> list[sqlite3.Row]:
-        """Jobs explicitly marked for an in-person application.
+    def set_in_person_flag(
+        self, chat_id: int, message_id: int, enabled: bool = True
+    ) -> bool:
+        """Mark a job as also available in person (or clear that flag).
 
-        Applied in-person jobs are archived (``archived_at`` set) and belong
-        to the Archive view; they are no longer listed in the in-person
-        window.
+        ``apply_mode`` stays the online application method, so a job with
+        ``in_person=1`` and an online ``apply_mode`` appears in both the
+        Ready to apply and In person windows.
+        """
+        with self._cursor() as cursor:
+            if enabled:
+                cursor.execute(
+                    "UPDATE saved_messages SET in_person = 1 "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                    (chat_id, message_id),
+                )
+            else:
+                # An in-person-only row (apply_mode='in_person') becomes an
+                # online row when the in-person listing is removed; a dual
+                # row keeps its online application method.
+                cursor.execute(
+                    "UPDATE saved_messages SET in_person = 0, "
+                    "apply_mode = CASE WHEN apply_mode = 'in_person' THEN 'online' "
+                    "ELSE apply_mode END "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                    (chat_id, message_id),
+                )
+            return cursor.rowcount > 0
+
+    def mark_in_person_applied(self, chat_id: int, message_id: int) -> bool:
+        """Finish the in-person application: hide it from In person and archive it."""
+        now = _now()
+        with self._cursor() as cursor:
+            cursor.execute(
+                "UPDATE saved_messages SET in_person_applied_at = ?, "
+                "archived_at = COALESCE(archived_at, ?), focus_at = NULL, remind_on = NULL "
+                "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                (now, now, chat_id, message_id),
+            )
+            return cursor.rowcount > 0
+
+    def in_person_jobs(self) -> list[sqlite3.Row]:
+        """Jobs available for an in-person application (in person only or both).
+
+        Marking an applied note/online application archives the job; that must
+        not remove a dual (online + in person) job from this window.  Only the
+        explicit in-person applied action sets ``in_person_applied_at`` and
+        hides it here.
         """
         return list(
             self._conn.execute(
@@ -550,10 +616,12 @@ class Store:
                 "FROM saved_messages LEFT JOIN scan_audit "
                 "ON scan_audit.chat_id=saved_messages.chat_id "
                 "AND scan_audit.message_id=saved_messages.message_id "
-                "WHERE saved_messages.apply_mode = 'in_person' "
-                "AND saved_messages.archived_at IS NULL "
+                "WHERE (saved_messages.apply_mode = 'in_person' "
+                "OR saved_messages.in_person = 1) "
+                "AND saved_messages.in_person_applied_at IS NULL "
                 "AND saved_messages.deleted_at IS NULL "
-                "ORDER BY CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END, "
+                "ORDER BY CASE WHEN saved_messages.archived_at IS NULL THEN 0 ELSE 1 END, "
+                "CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END, "
                 "saved_messages.deadline, saved_messages.id DESC"
             )
         )
@@ -561,8 +629,8 @@ class Store:
     def count_in_person(self) -> int:
         row = self._conn.execute(
             "SELECT COUNT(*) AS n FROM saved_messages "
-            "WHERE apply_mode = 'in_person' AND archived_at IS NULL "
-            "AND deleted_at IS NULL"
+            "WHERE (apply_mode = 'in_person' OR in_person = 1) "
+            "AND in_person_applied_at IS NULL AND deleted_at IS NULL"
         ).fetchone()
         return int(row["n"]) if row else 0
 

@@ -642,6 +642,45 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Combine all for printing (PDF)", page)
         self.assertIn('name="action" value="combine_print"', page)
 
+    def test_render_in_person_offers_explicit_applied_button(self):
+        row = {
+            "id": 9, "chat_id": -1, "message_id": 2, "chat_title": "Alpha",
+            "deadline": "2026-12-01", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/2", "apply_mode": "email",
+            "in_person": 1, "matched": "Engineer", "archived_at": "2026-12-01T00:00:00+00:00",
+        }
+        page = web.render_in_person(
+            token="test", rows=[row], in_person_count=1, total_saved=1,
+        ).decode()
+        self.assertIn('name="action" value="in_person_applied"', page)
+        self.assertIn("Mark applied (in person)", page)
+        self.assertIn('name="action" value="clear_in_person"', page)
+        self.assertIn("Remove from in-person list", page)
+        self.assertIn("online applied", page)
+
+    def test_render_ready_to_apply_offers_dual_in_person_controls(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": "email",
+            "apply_email": "hr@example.com", "matched": "Engineer",
+            "in_person": 1, "archived_at": None,
+        }
+        page = web.render_ready_to_apply(
+            token="test", rows=[row], ready_to_apply_count=1, total_saved=1,
+        ).decode()
+        self.assertIn("Remove from in-person list", page)
+        self.assertIn("in person", page)
+        self.assertNotIn("Also list in person (keep online)", page)
+
+    def test_review_dual_job_shows_in_person_chip_and_remove_control(self):
+        page = self._render_review_row()
+        self.assertIn("Also list in person (keep online)", page)
+        page = self._render_review_row(apply_mode="email", in_person=1)
+        self.assertIn('<span class="chip warn">in person</span>', page)
+        self.assertIn("Remove from in-person list", page)
+        self.assertNotIn("Mark as in-person application", page)
+
     def test_render_in_person_offers_paste_and_tailor(self):
         row = {
             "id": 9, "chat_id": -1, "message_id": 2, "chat_title": "Alpha",
@@ -900,7 +939,7 @@ class InPersonStoreTests(unittest.TestCase):
                 store.set_apply_mode(first["chat_id"], first["message_id"], None)
                 self.assertEqual(store.count_in_person(), 0)
 
-    def test_marking_an_in_person_job_applied_archives_it_out_of_the_window(self):
+    def test_marking_an_in_person_job_applied_keeps_it_until_in_person_done(self):
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "jobs.sqlite3"
             with Store(database) as store:
@@ -928,16 +967,26 @@ class InPersonStoreTests(unittest.TestCase):
                 )
 
             with Store(database) as store:
-                self.assertEqual(store.in_person_jobs(), [])
-                self.assertEqual(store.count_in_person(), 0)
+                # Online/note applied archives the job, but does not remove it
+                # from the in-person window: only the explicit in-person done
+                # action does that.
                 self.assertEqual(
                     [int(item["id"]) for item in store.review_jobs(archived=True)],
                     [row["id"]],
                 )
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [row["id"]],
+                )
+                self.assertEqual(store.count_in_person(), 1)
+
+                store.mark_in_person_applied(row["chat_id"], row["message_id"])
+                self.assertEqual(store.in_person_jobs(), [])
+                self.assertEqual(store.count_in_person(), 0)
             self.assertEqual(run.status, "done")
             self.assertIn("moved to Archive", run.summary)
 
-    def test_applied_in_person_job_is_archived_and_hidden_from_in_person_window(self):
+    def test_explicit_in_person_applied_archives_and_hides_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             database = Path(tmp) / "jobs.sqlite3"
             with Store(database) as store:
@@ -953,14 +1002,105 @@ class InPersonStoreTests(unittest.TestCase):
                     [int(row["id"])],
                 )
 
+                # Archiving alone (for example after applying online) must not
+                # hide it from the in-person window.
                 store.archive_saved(row["chat_id"], row["message_id"], archived=True)
+                self.assertEqual(store.count_in_person(), 1)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(row["id"])],
+                )
 
+                # Only the explicit in-person applied action removes it.
+                store.mark_in_person_applied(row["chat_id"], row["message_id"])
                 self.assertEqual(store.count_in_person(), 0)
                 self.assertEqual(store.in_person_jobs(), [])
                 archived_ids = {
                     int(item["id"]) for item in store.review_jobs(archived=True)
                 }
                 self.assertIn(int(row["id"]), archived_ids)
+
+                # Restoring from Archive brings it back to the in-person list.
+                store.archive_saved(row["chat_id"], row["message_id"], archived=False)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(row["id"])],
+                )
+                self.assertEqual(store.count_in_person(), 1)
+
+    def test_dual_job_is_listed_in_both_ready_to_apply_and_in_person(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/1",
+                )
+                row = store.find_saved(-1, 1)
+                store.set_apply_details(
+                    row["chat_id"], row["message_id"], "email",
+                    email="hr@example.com", subject="Application",
+                )
+                store.set_in_person_flag(row["chat_id"], row["message_id"], True)
+
+                self.assertEqual(
+                    [int(item["id"]) for item in store.ready_to_apply_jobs()],
+                    [int(row["id"])],
+                )
+                self.assertEqual(store.count_ready_to_apply(), 1)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(row["id"])],
+                )
+                self.assertEqual(store.count_in_person(), 1)
+                self.assertIn(
+                    int(row["id"]),
+                    {int(item["id"]) for item in store.review_jobs()},
+                )
+
+                # Applying online archives it out of Ready to apply, but it
+                # stays in the in-person window until done explicitly.
+                store.archive_saved(row["chat_id"], row["message_id"], archived=True)
+                self.assertEqual(store.ready_to_apply_jobs(), [])
+                self.assertEqual(store.count_ready_to_apply(), 0)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(row["id"])],
+                )
+
+                # Removing the in-person flag keeps the online application.
+                store.set_in_person_flag(row["chat_id"], row["message_id"], False)
+                self.assertEqual(store.in_person_jobs(), [])
+                self.assertEqual(store.count_in_person(), 0)
+                self.assertEqual(
+                    store.find_saved(-1, 1)["apply_mode"], "email"
+                )
+
+    def test_identifying_online_method_on_in_person_only_job_makes_it_dual(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / "jobs.sqlite3"
+            with Store(database) as store:
+                store.record_saved(
+                    chat_id=-1, chat_title="A", message_id=1, message_date=None,
+                    matched=[], mode="copy", link="https://t.me/a/1",
+                )
+                row = store.find_saved(-1, 1)
+                store.set_apply_mode(row["chat_id"], row["message_id"], "in_person")
+                store.set_apply_details(
+                    row["chat_id"], row["message_id"], "email",
+                    email="hr@example.com",
+                )
+                updated = store.find_saved(-1, 1)
+                self.assertEqual(updated["apply_mode"], "email")
+                self.assertEqual(updated["in_person"], 1)
+                self.assertEqual(
+                    [int(item["id"]) for item in store.in_person_jobs()],
+                    [int(row["id"])],
+                )
+                self.assertEqual(
+                    [int(item["id"]) for item in store.ready_to_apply_jobs()],
+                    [int(row["id"])],
+                )
 
     def test_in_person_jobs_are_hidden_from_active_review_list(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1999,6 +2139,109 @@ class ActionNavigateNextTests(unittest.TestCase):
             )
             self.assertEqual(fake.code, 200)
             self.assertTrue(fake.payload["redirect"].startswith("/in-person?"))
+
+    def test_mark_in_person_applied_removes_it_from_the_in_person_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            target = rows[0]
+            with Store(database) as store:
+                store.set_apply_mode(target["chat_id"], target["message_id"], "in_person")
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{target['id']}/action",
+                {
+                    "view": "in_person", "return_view": "in_person",
+                    "action": "in_person_applied",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            self.assertTrue(fake.payload["redirect"].startswith("/in-person?"))
+            with Store(database) as store:
+                self.assertEqual(store.in_person_jobs(), [])
+                row = store.find_saved(target["chat_id"], target["message_id"])
+                self.assertIsNotNone(row["in_person_applied_at"])
+                self.assertIsNotNone(row["archived_at"])
+
+    def test_also_in_person_keeps_the_online_mode_and_lists_it_in_both(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            target = rows[0]
+            with Store(database) as store:
+                store.set_apply_details(
+                    target["chat_id"], target["message_id"], "email",
+                    email="hr@example.com",
+                )
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{target['id']}/action",
+                {
+                    "view": "active", "q": "", "channel": "",
+                    "filter_deadline": "", "action": "also_in_person",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                row = store.find_saved(target["chat_id"], target["message_id"])
+                self.assertEqual(row["apply_mode"], "email")
+                self.assertEqual(row["in_person"], 1)
+                in_person_ids = {int(item["id"]) for item in store.in_person_jobs()}
+                self.assertEqual(in_person_ids, {int(target["id"])})
+                ready_ids = {int(item["id"]) for item in store.ready_to_apply_jobs()}
+                self.assertIn(int(target["id"]), ready_ids)
+
+    def test_clear_in_person_keeps_the_online_method(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            target = rows[0]
+            with Store(database) as store:
+                store.set_apply_details(
+                    target["chat_id"], target["message_id"], "email",
+                    email="hr@example.com",
+                )
+                store.set_in_person_flag(target["chat_id"], target["message_id"], True)
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{target['id']}/action",
+                {
+                    "view": "in_person", "return_view": "in_person",
+                    "action": "clear_in_person",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                row = store.find_saved(target["chat_id"], target["message_id"])
+                self.assertEqual(row["apply_mode"], "email")
+                self.assertEqual(row["in_person"], 0)
+                self.assertEqual(store.in_person_jobs(), [])
+
+    def test_clear_in_person_on_in_person_only_job_switches_to_online(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed(tmp, 2)
+            target = rows[0]
+            with Store(database) as store:
+                store.set_apply_mode(target["chat_id"], target["message_id"], "in_person")
+            fake = self.FakeHandler(database, rows)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{target['id']}/action",
+                {
+                    "view": "in_person", "return_view": "in_person",
+                    "action": "clear_in_person",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                row = store.find_saved(target["chat_id"], target["message_id"])
+                self.assertEqual(row["apply_mode"], "online")
+                self.assertEqual(row["in_person"], 0)
+                self.assertEqual(store.in_person_jobs(), [])
 
     def test_include_tailored_filter_survives_actions(self):
         with tempfile.TemporaryDirectory() as tmp:
