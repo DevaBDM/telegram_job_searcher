@@ -623,6 +623,86 @@ def application_identity(artifacts: Sequence[str], posting: str = "") -> tuple[s
     return role or "Unknown role", organization or "Unknown organization"
 
 
+_TAILORED_NAME = re.compile(
+    r"^(?P<stem>.+?)(?: \((?P<number>\d+)\))?(?: \(PDF letter\))?\.[^.]+$"
+)
+
+
+def find_tailored_files(
+    posting: str, artifacts: Sequence[str] = ()
+) -> tuple[list[str], str, str]:
+    """Find tailored files that already exist for this job.
+
+    Checks the artifacts recorded for the job plus the per-application
+    ``specific`` folders for files named after the job identity (including
+    numbered sets such as ``Role — Org (2).pdf``).  Read-only: never writes,
+    never calls a model.
+    """
+    role, organization = application_identity(artifacts, posting)
+    found: list[Path] = []
+    seen: set[Path] = set()
+
+    def add(path: Path) -> None:
+        try:
+            resolved = path.resolve()
+        except OSError:
+            return
+        if resolved in seen or not resolved.is_file():
+            return
+        seen.add(resolved)
+        found.append(resolved)
+
+    for item in artifacts:
+        candidate = Path(str(item)).expanduser()
+        if not candidate.is_absolute():
+            candidate = VAULT_ROOT / candidate
+        add(candidate)
+
+    if not _is_unknown_role(role) and not _is_unknown_org(organization):
+        stem = f"{_filename_part(role)} — {_filename_part(organization)}"
+        wanted = stem.casefold()
+        for directory in (SPECIFIC_CV_DIR, SPECIFIC_LETTER_DIR, SPECIFIC_PDF_DIR):
+            if not directory.is_dir():
+                continue
+            for path in sorted(directory.iterdir(), key=lambda item: item.name.casefold()):
+                if not path.is_file():
+                    continue
+                match = _TAILORED_NAME.match(path.name)
+                if match and match.group("stem").casefold() == wanted:
+                    add(path)
+
+    found.sort(key=lambda item: (rel(item.parent), item.name.casefold()))
+    return [rel(path) for path in found], role, organization
+
+
+def delete_tailored_files(paths: Sequence[str]) -> list[str]:
+    """Delete the tailored files chosen for replacement.
+
+    Only files inside the per-application ``specific`` folders are removed;
+    anything else is ignored.  Returns the vault-relative paths deleted.
+    """
+    allowed = [SPECIFIC_CV_DIR.resolve(), SPECIFIC_LETTER_DIR.resolve(), SPECIFIC_PDF_DIR.resolve()]
+    deleted: list[str] = []
+    for item in paths:
+        candidate = Path(str(item)).expanduser()
+        if not candidate.is_absolute():
+            candidate = VAULT_ROOT / candidate
+        try:
+            resolved = candidate.resolve()
+        except OSError:
+            continue
+        if not resolved.is_file():
+            continue
+        if not any(resolved.parent == directory for directory in allowed):
+            continue
+        try:
+            resolved.unlink()
+        except OSError:
+            continue
+        deleted.append(rel(resolved))
+    return deleted
+
+
 def archive_tailored_outputs(
     posting: str,
     changed: Sequence[str],

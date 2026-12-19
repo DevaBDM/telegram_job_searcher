@@ -209,7 +209,8 @@ button.accent:hover { background: #463363; }
 .gen-checkbox:hover { color: #fff; }
 .posting-action-group [value="note"] { background: #35294c; border-color: #59427c; color: #e0d0ff; }
 .posting-action-group [value="note_applied"] { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
-.posting-action-group [value="check_existing"] { background: #262b33; border-color: #526071; }
+.posting-action-group [value="check_existing"],
+.posting-action-group [value="check_tailored"] { background: #262b33; border-color: #526071; }
 .posting-action-group [value="note_update"] { background: #303b4a; border-color: #536b86; }
 .posting-label { display: block; margin: 0 0 6px; font-weight: 650; }
 .note-status-controls { display: grid; grid-template-columns: minmax(0, 1fr) minmax(150px, .65fr);
@@ -643,7 +644,10 @@ SCRIPT = r"""
     var runPage = location.pathname.startsWith("/run/");
     var logBlock = document.querySelector("pre.log");
     var headingEl = document.querySelector("h2");
-    var isAlreadyFinished = headingEl && headingEl.textContent.indexOf("Finished") >= 0;
+    var isAlreadyFinished = headingEl && (
+      headingEl.textContent.indexOf("Finished") >= 0 ||
+      !!document.querySelector('form[action$="/tailor-choice"]')
+    );
     var isPolling = false;
     if (runPage && logBlock && !isAlreadyFinished && !isPolling) {
       isPolling = true;
@@ -2427,6 +2431,7 @@ def render_review(
             </label>
           </fieldset>
           <button class="primary" id="act-tailor" name="action" value="tailor" formtarget="_blank">Tailor selected</button>
+          <button name="action" value="check_tailored" formtarget="_blank" title="Read-only check for tailored files that already exist for this job.">Check tailored files (read-only)</button>
         </div>
       </section>
       <section class="posting-action-group">
@@ -3257,6 +3262,55 @@ def render_run(
                 f'<ul class="artifact-list">{"".join(possible_items)}</ul></div>'
             )
 
+    # Already tailored files found by the read-only check, or listed on the
+    # tailoring confirmation page before any model is invoked.
+    tailored_files = [
+        str(item) for item in (run.get("tailored_files") or []) if str(item).strip()
+    ]
+    tailored_identity = " — ".join(
+        part for part in (
+            str(run.get("tailored_role") or ""),
+            str(run.get("tailored_organization") or ""),
+        ) if part
+    )
+    tailored_items = "".join(
+        f'<li class="artifact-item"><code>{_e(item)}</code></li>'
+        for item in tailored_files
+    )
+    tailored_block = ""
+    if tailored_items and run.get("tailored_check"):
+        tailored_block = (
+            '<div class="card"><strong>Already tailored files found</strong>'
+            + (f'<p class="sub">{_e(tailored_identity)}</p>' if tailored_identity else "")
+            + f'<ul class="artifact-list">{tailored_items}</ul>'
+            + '<p class="sub">Tailoring this job again will ask whether to replace '
+            'these files or create numbered copies.</p></div>'
+        )
+
+    # Tailoring confirmation: list the existing tailored files and let the
+    # user replace them, keep them and create numbered copies, or cancel and
+    # mark the job as tailored using the files that already exist.
+    if status == "confirm":
+        confirm_id = _e(run.get("id") or "")
+        tailored_block = (
+            '<div class="card" style="border-color:#8a6d3b">'
+            '<strong>Already tailored files found</strong>'
+            + (f'<p class="sub">{_e(tailored_identity)}</p>' if tailored_identity else "")
+            + f'<ul class="artifact-list">{tailored_items}</ul>'
+            + '<p class="sub">Choose how to continue, or cancel and keep the existing '
+            'files as this job\'s tailored set.</p>'
+            + f'<form method="post" action="/run/{confirm_id}/tailor-choice" '
+            'style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'
+            + _token_input(token)
+            + '<button class="primary" type="submit" name="choice" value="replace">'
+            'Continue — replace existing files</button>'
+            + '<button type="submit" name="choice" value="numbered">'
+            'Continue — keep existing, create numbered copies</button>'
+            + '<button class="danger" type="submit" name="choice" value="cancel">'
+            'Cancel — keep existing files and mark as tailored</button>'
+            + '</form></div>'
+        )
+
     if status in {"running", "queued"}:
         # The run page polls /run/<id> with JavaScript.  A <meta refresh> here
         # would reload the whole document every two seconds and defeat that.
@@ -3265,6 +3319,13 @@ def render_run(
             heading = f"Running {_e(run['kind'])}… ({elapsed:.0f}s)" if elapsed else f"Running {_e(run['kind'])}…"
         elif status == "queued":
             heading = f"Queued {_e(run['kind'])} · position {int(run.get('queue_position') or 2)}"
+        result = ""
+        action_buttons = ""
+    elif status == "confirm":
+        # Tailoring was requested for a job that already has tailored files.
+        # Nothing has been queued yet: show the files and ask what to do.
+        refresh = ""
+        heading = "Tailored files already exist"
         result = ""
         action_buttons = ""
     else:
@@ -3374,6 +3435,7 @@ def render_run(
 {cancel}
 {action_buttons}
 {result}
+{tailored_block}
 {match_block}
 <pre class="log">{_e(lines) or '(no output yet)'}</pre>
 <div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
@@ -3500,6 +3562,9 @@ class _Run:
         self.channel = ""
         self.deadline = ""
         self.include_tailored = False
+        # Where the originating page wanted to return (in_person,
+        # ready_to_apply, ...); used by the tailor confirmation's cancel path.
+        self.return_view = ""
         self.status = "running"
         self.started = time.monotonic()
         self.lines: list[str] = []
@@ -3509,6 +3574,12 @@ class _Run:
         # the weaker candidate notes that were reported alongside it.
         self.match_doc: str = ""
         self.match_docs: list[str] = []
+        # Read-only tailored-files check: what already exists for this job and
+        # the identity used to look for it.
+        self.tailored_files: list[str] = []
+        self.tailored_role: str = ""
+        self.tailored_organization: str = ""
+        self.tailored_check: bool = False
         self.ok = False
         self.error = ""
         self.task: dict[str, Any] | None = None
@@ -3553,6 +3624,7 @@ class _Run:
                 "channel": self.channel,
                 "deadline": self.deadline,
                 "include_tailored": self.include_tailored,
+                "return_view": self.return_view,
                 "status": self.status,
                 # Only the tail is sent to the browser: a long tailoring run
                 # emits thousands of lines, and shipping (and re-rendering) all
@@ -3565,6 +3637,13 @@ class _Run:
                 "changed": list(self.changed),
                 "match_doc": self.match_doc,
                 "match_docs": list(self.match_docs),
+                "tailored_files": list(self.tailored_files),
+                "tailored_role": self.tailored_role,
+                "tailored_organization": self.tailored_organization,
+                "tailored_check": self.tailored_check,
+                "gen_email_letter": self.gen_email_letter,
+                "gen_pdf_letter": self.gen_pdf_letter,
+                "gen_cv": self.gen_cv,
                 "ok": self.ok,
                 "error": self.error,
                 "queue_position": self.queue_position,
@@ -3598,6 +3677,20 @@ def _run_sink(run: _Run) -> Any:
 def _bind_run_output(run: _Run) -> Any:
     """Route this thread's console output into ``run``; return the old sink."""
     return console_module.set_sink(_run_sink(run))
+
+
+def _recorded_posting_text(entry: Mapping[str, Any]) -> str:
+    """Read the job's stored posting text without writing anything."""
+    recorded = entry.get("posting")
+    if not recorded:
+        return ""
+    path = Path(str(recorded))
+    if not path.is_absolute():
+        path = pipeline.VAULT_ROOT / path
+    try:
+        return pipeline.read_posting(path)
+    except OSError:
+        return ""
 
 
 def _resolve_posting(
@@ -3701,6 +3794,45 @@ def _run_existing_check(run: _Run, posting: str) -> None:
                         + " — "
                         + "; ".join(str(reason) for reason in candidate.get("reasons", []))
                     )
+        run.ok = True
+        run.status = "done"
+
+
+def _run_tailored_check(
+    run: _Run, row: Mapping[str, Any] | None, posting: str
+) -> None:
+    """List already tailored files for this job without invoking a model."""
+    with TAILOR_LOCK:
+        run.tailored_check = True
+        run.add("Read-only check for already tailored files; no model or writes.")
+        try:
+            key = pipeline.state_key(row) if row is not None else ""
+            entry = pipeline.entry_for(key) if key else {}
+            files, role, organization = pipeline.find_tailored_files(
+                posting, entry.get("artifacts") or []
+            )
+        except Exception as exc:  # noqa: BLE001 - report a failed probe honestly
+            run.error = str(exc)
+            run.summary = f"Could not check existing tailored files: {exc}"
+            run.status = "failed"
+            run.add(run.summary)
+            return
+        run.tailored_files = files
+        run.tailored_role = role
+        run.tailored_organization = organization
+        identity = f"{role} — {organization}"
+        if files:
+            run.summary = f"Found {len(files)} already tailored file(s) for {identity}."
+            run.add(run.summary)
+            for item in files:
+                run.add(f"  {item}")
+            run.add(
+                "Tailoring this job again will ask whether to replace these "
+                "files or create numbered copies."
+            )
+        else:
+            run.summary = f"No already tailored files found for {identity}."
+            run.add(run.summary)
         run.ok = True
         run.status = "done"
 
@@ -3903,7 +4035,12 @@ def _run_agent_locked(
                     run.error = archive_error
                     pipeline.safe_print(f"[!!] Could not file tailored outputs: {archive_error}")
             if outcome.ok and key:
-                pipeline.record(key, artifacts=outcome.changed)
+                if archive_error:
+                    # Preserve the old behaviour on filing errors without
+                    # claiming the job is tailored from unfiled files.
+                    pipeline.record(key, artifacts=outcome.changed)
+                else:
+                    pipeline.record(key, artifacts=outcome.changed, tailored=True)
         else:
             applied = action == "note_applied"
             cover_letter_file = ""
@@ -4255,6 +4392,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._cancel_queued_run(path, token)
             elif method == "POST" and path.startswith("/run/") and path.endswith("/retry"):
                 self._retry_run(path, form, token)
+            elif method == "POST" and path.startswith("/run/") and path.endswith("/tailor-choice"):
+                self._choose_tailor(path, form, token)
             elif method == "POST" and path.startswith("/run/") and path.endswith("/move-to-desktop"):
                 self._move_to_desktop(path, form, token)
             elif method == "POST" and path == "/clean-specific":
@@ -4271,7 +4410,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
     def _channels(self, rows: list[Any]) -> list[str]:
         return sorted({str(_value(row, "chat_title")) for row in rows if _value(row, "chat_title")})
 
-    def _queue_agent_run(
+    def _prepare_agent_run(
         self, run: _Run, row: Mapping[str, Any] | None, posting: str,
         action: str, status: str = "", applied_date: str = "",
         letter_structure: str = "", similar_ids: list[int] | None = None,
@@ -4305,6 +4444,17 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.gen_email_letter = gen_email_letter
         run.gen_pdf_letter = gen_pdf_letter
         run.gen_cv = gen_cv
+
+    def _queue_agent_run(
+        self, run: _Run, row: Mapping[str, Any] | None, posting: str,
+        action: str, status: str = "", applied_date: str = "",
+        letter_structure: str = "", similar_ids: list[int] | None = None,
+        gen_email_letter: bool = True, gen_pdf_letter: bool = True, gen_cv: bool = True,
+    ) -> None:
+        self._prepare_agent_run(
+            run, row, posting, action, status, applied_date, letter_structure,
+            similar_ids, gen_email_letter, gen_pdf_letter, gen_cv,
+        )
         with self.server.runs_lock:
             self.server.runs[run.id] = run
             if run.queue_type == "tailor":
@@ -4389,6 +4539,104 @@ class ReviewHandler(BaseHTTPRequestHandler):
             gen_cv=bool(run.gen_cv),
         )
         self._json(200, {"ok": True, "status": "queued", "run_id": run_id, "action": run.action})
+
+    def _choose_tailor(self, path: str, form: Mapping[str, str], token: str) -> None:
+        """Handle replace / numbered / cancel for a tailoring confirmation."""
+        run_id = path[len("/run/") : -len("/tailor-choice")]
+        choice = form.get("choice", "")
+        if choice not in {"replace", "numbered", "cancel"}:
+            self._json(400, {"ok": False, "error": "Choose replace, numbered, or cancel."})
+            return
+        with self.server.runs_lock:
+            run = self.server.runs.get(run_id)
+            if run is None:
+                self._json(404, {"ok": False, "error": "That task is no longer available."})
+                return
+            if run.status != "confirm":
+                self._json(409, {"ok": False, "error": f"Task already {run.status}."})
+                return
+            if run.action not in {"tailor", "letter"} or not run.task:
+                self._json(400, {"ok": False, "error": "This task cannot be confirmed."})
+                return
+
+        row = self._row(str(run.row_id)) if run.row_id is not None else None
+        key = pipeline.state_key(row) if row is not None else ""
+        entry = pipeline.entry_for(key) if key else {}
+        existing = list(run.tailored_files or [])
+
+        if choice == "cancel":
+            if key:
+                # Keep the existing tailored files and record them as this
+                # job's tailored output so the review and Ready to apply agree.
+                pipeline.record(
+                    key,
+                    artifacts=existing or list(entry.get("artifacts") or []),
+                    tailored=True,
+                    tailored_at=str(entry.get("tailored_at") or "") or pipeline.now_iso(),
+                )
+            with self.server.runs_lock:
+                run.status = "done"
+                run.ok = True
+                run.summary = (
+                    "Cancelled. Existing tailored files kept; job marked as tailored."
+                )
+                run.add(run.summary)
+            msg = run.summary
+            if run.return_view == "in_person":
+                destination = _in_person_query(token)
+            elif run.return_view == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            elif run.row_id is not None:
+                destination = _review_query(
+                    token,
+                    view=run.view,
+                    query=run.query,
+                    channel=run.channel,
+                    deadline=run.deadline,
+                    include_tailored=run.include_tailored,
+                    row_id=int(run.row_id),
+                )
+            else:
+                destination = _review_query(token)
+            self._json(
+                200,
+                {
+                    "ok": True,
+                    "status": "done",
+                    "run_id": run_id,
+                    "msg": msg,
+                    "redirect": destination + "&" + urlencode({"msg": msg}),
+                },
+            )
+            return
+
+        if choice == "replace":
+            deleted = pipeline.delete_tailored_files(existing)
+            if key:
+                pipeline.record(
+                    key, artifacts=[], tailored=False, tailored_at=""
+                )
+            with self.server.runs_lock:
+                run.add(f"Replacing {len(deleted)} existing tailored file(s).")
+        # numbered: keep the existing files; filing the new run will append a
+        # numeric suffix because the base names are already taken.
+        with self.server.runs_lock:
+            run.kind = run.action
+            run.status = "queued"
+            run.queue_type = "tailor"
+            self.server.tailor_queue.append(run.id)
+            next_task = _promote_queue_locked(self.server, "tailor")
+        if next_task is not None:
+            _start_queued_agent(self.server, *next_task)
+        self._json(
+            200,
+            {
+                "ok": True,
+                "status": "queued",
+                "run_id": run_id,
+                "redirect": f"/run/{quote(run_id)}?t={quote(token)}",
+            },
+        )
 
     def _move_to_desktop(self, path: str, form: Mapping[str, str], token: str) -> None:
         """Copy the CV PDF and cover-letter PDF from a finished run to Desktop/tailored."""
@@ -5918,26 +6166,25 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
 
         action = form.get("action", "")
-        if action == "check_existing":
+        if action in {"check_existing", "check_tailored"}:
             key = pipeline.state_key(row)
             entry = pipeline.entry_for(key)
-            posting = form.get("posting", "").strip()
-            if not posting and entry.get("posting"):
-                recorded = Path(entry["posting"])
-                if not recorded.is_absolute():
-                    recorded = pipeline.VAULT_ROOT / recorded
-                try:
-                    posting = pipeline.read_posting(recorded)
-                except OSError:
-                    posting = ""
-            if not posting.strip():
+            posting = form.get("posting", "").strip() or _recorded_posting_text(entry)
+            if not posting.strip() and not (
+                action == "check_tailored" and (entry.get("artifacts") or [])
+            ):
                 self._error_page(
                     400,
                     "Paste the full job description into the shared text box before checking; the Telegram teaser alone may not be enough.",
                     token,
                 )
                 return
-            run = _Run("Read-only documented check", row_id)
+            run = _Run(
+                "Read-only documented check"
+                if action == "check_existing"
+                else "Read-only tailored files check",
+                row_id,
+            )
             run.view = form.get("view", "active")
             run.query = form.get("q", "")
             run.channel = form.get("channel", "")
@@ -5945,11 +6192,19 @@ class ReviewHandler(BaseHTTPRequestHandler):
             run.include_tailored = form.get("filter_include_tailored") == "1"
             with self.server.runs_lock:
                 self.server.runs[run.id] = run
+            target = (
+                _run_existing_check if action == "check_existing" else _run_tailored_check
+            )
+            args = (run, posting) if action == "check_existing" else (run, row, posting)
             threading.Thread(
-                target=_run_existing_check,
-                args=(run, posting),
+                target=target,
+                args=args,
                 daemon=True,
-                name="jobsaver-check-documented",
+                name=(
+                    "jobsaver-check-documented"
+                    if action == "check_existing"
+                    else "jobsaver-check-tailored"
+                ),
             ).start()
             self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
             return
@@ -6010,6 +6265,55 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+
+        if action in {"tailor", "letter"} and not form.get("tailor_choice"):
+            # Before invoking the model, check for tailored files that already
+            # exist for this job.  If there are any, ask whether to replace
+            # them, create numbered copies, or cancel and mark the job tailored.
+            key = pipeline.state_key(row)
+            entry = pipeline.entry_for(key)
+            posting_text = posting.strip() or _recorded_posting_text(entry)
+            existing, role, organization = pipeline.find_tailored_files(
+                posting_text, entry.get("artifacts") or []
+            )
+            if existing:
+                run = _Run("Confirm tailoring", row["id"])
+                view = form.get("view", "active")
+                run.view = view if view in {"archive", "focus", "similar"} else "active"
+                run.query = form.get("q", "")
+                run.channel = form.get("channel", "")
+                run.deadline = form.get("filter_deadline", "")
+                run.include_tailored = form.get("filter_include_tailored") == "1"
+                run.return_view = form.get("return_view", "")
+                self._prepare_agent_run(
+                    run,
+                    row,
+                    posting,
+                    action,
+                    status=status,
+                    applied_date=applied_date,
+                    letter_structure=letter_structure,
+                    similar_ids=_parse_similar_ids(form.get("similar_ids", "")),
+                    gen_email_letter=gen_email_letter,
+                    gen_pdf_letter=gen_pdf_letter,
+                    gen_cv=gen_cv,
+                )
+                run.status = "confirm"
+                run.tailored_files = existing
+                run.tailored_role = role
+                run.tailored_organization = organization
+                with self.server.runs_lock:
+                    self.server.runs[run.id] = run
+                self._json(
+                    200,
+                    {
+                        "ok": True,
+                        "status": "confirm",
+                        "run_id": run.id,
+                        "redirect": f"/run/{quote(run.id)}?t={quote(token)}",
+                    },
+                )
+                return
 
         self._launch(
             row,

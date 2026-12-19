@@ -1540,6 +1540,415 @@ class DocumentedCheckOpenTests(TempWork):
         self.assertIn("obsidian://open?path=", page)
 
 
+class TailoredFilesDiscoveryTests(unittest.TestCase):
+    """Finding and replacing tailored files that already exist for a job."""
+
+    POSTING = "Job Title: Backend Engineer\nOrganization: Acme PLC\nApply by email."
+
+    def test_find_lists_named_files_including_numbered_and_pdf_letter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cv = root / "CV" / "specific"
+            letter = root / "CoverLetters" / "specific"
+            pdf = root / "pdf" / "specific"
+            for directory in (cv, letter, pdf):
+                directory.mkdir(parents=True)
+            stem = "Backend Engineer — Acme PLC"
+            (letter / f"{stem}.md").write_text("letter", encoding="utf-8")
+            (letter / f"{stem} (PDF letter).tex").write_text("tex", encoding="utf-8")
+            (pdf / f"{stem} (PDF letter).pdf").write_bytes(b"%PDF-1.4")
+            (cv / f"{stem}.tex").write_text("cv", encoding="utf-8")
+            (pdf / f"{stem}.pdf").write_bytes(b"%PDF-1.4")
+            (pdf / f"{stem} (2).pdf").write_bytes(b"%PDF-1.4")
+            (pdf / "Another Role — Other Org.pdf").write_bytes(b"%PDF-1.4")
+            with patch.multiple(
+                pipeline,
+                VAULT_ROOT=root,
+                SPECIFIC_CV_DIR=cv,
+                SPECIFIC_LETTER_DIR=letter,
+                SPECIFIC_PDF_DIR=pdf,
+            ):
+                files, role, organization = pipeline.find_tailored_files(self.POSTING)
+            self.assertEqual(role, "Backend Engineer")
+            self.assertEqual(organization, "Acme PLC")
+            names = [Path(item).name for item in files]
+            self.assertIn(f"{stem}.md", names)
+            self.assertIn(f"{stem} (PDF letter).tex", names)
+            self.assertIn(f"{stem} (PDF letter).pdf", names)
+            self.assertIn(f"{stem}.tex", names)
+            self.assertIn(f"{stem}.pdf", names)
+            self.assertIn(f"{stem} (2).pdf", names)
+            self.assertNotIn("Another Role — Other Org.pdf", names)
+            self.assertEqual(len(files), 6)
+
+    def test_find_lists_recorded_artifacts_even_when_names_do_not_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            artifact = root / "custom" / "output.pdf"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"%PDF-1.4")
+            with patch.multiple(
+                pipeline,
+                VAULT_ROOT=root,
+                SPECIFIC_CV_DIR=root / "cv",
+                SPECIFIC_LETTER_DIR=root / "letter",
+                SPECIFIC_PDF_DIR=root / "pdf",
+            ):
+                files, _role, _organization = pipeline.find_tailored_files(
+                    "", ["custom/output.pdf"]
+                )
+            self.assertEqual(files, ["custom/output.pdf"])
+
+    def test_delete_only_removes_files_inside_the_specific_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            specific = root / "specific"
+            specific.mkdir()
+            inside = specific / "Backend Engineer — Acme PLC.pdf"
+            inside.write_bytes(b"%PDF-1.4")
+            outside = root / "keep.pdf"
+            outside.write_bytes(b"%PDF-1.4")
+            with patch.multiple(
+                pipeline,
+                VAULT_ROOT=root,
+                SPECIFIC_CV_DIR=specific,
+                SPECIFIC_LETTER_DIR=specific,
+                SPECIFIC_PDF_DIR=specific,
+            ):
+                deleted = pipeline.delete_tailored_files(
+                    [str(inside), str(outside)]
+                )
+            self.assertEqual(deleted, ["specific/Backend Engineer — Acme PLC.pdf"])
+            self.assertFalse(inside.exists())
+            self.assertTrue(outside.exists())
+
+
+class TailoredCheckAndConfirmTests(TempWork):
+    """Read-only tailored check, and the replace/numbered/cancel prompt."""
+
+    class FakeHandler:
+        _prepare_agent_run = web.ReviewHandler._prepare_agent_run
+        _queue_agent_run = web.ReviewHandler._queue_agent_run
+        _launch = web.ReviewHandler._launch
+
+        def __init__(self, database, row, runs=None):
+            self.database = database
+            self.row = row
+            self.server = SimpleNamespace(
+                runs={} if runs is None else runs,
+                runs_lock=threading.Lock(),
+                last_postings={},
+                tailor_queue=[],
+                note_queue=[],
+                active_tailor_run=None,
+                active_note_run=None,
+            )
+            self.code = None
+            self.payload = None
+
+        def _row(self, row_id):
+            if self.row is None:
+                return None
+            return self.row if str(row_id) == str(self.row["id"]) else None
+
+        def _store(self):
+            return Store(self.database)
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+        def _error_page(self, code, message, token):
+            self.code, self.message = code, message
+
+    def _row(self):
+        return {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Acme", "link": "https://t.me/alpha/7",
+            "apply_mode": None, "_similar_ids": [42],
+        }
+
+    def test_run_tailored_check_records_files_and_snapshot(self):
+        run = web._Run("Read-only tailored files check", 42)
+        with patch.object(pipeline, "entry_for", return_value={"artifacts": ["a.pdf"]}), patch.object(
+            pipeline,
+            "find_tailored_files",
+            return_value=(["a.pdf", "b.pdf"], "Backend Engineer", "Acme PLC"),
+        ) as find:
+            web._run_tailored_check(run, self._row(), "a posting")
+        find.assert_called_once_with("a posting", ["a.pdf"])
+        self.assertTrue(run.ok)
+        self.assertEqual(run.status, "done")
+        self.assertTrue(run.tailored_check)
+        self.assertEqual(run.tailored_files, ["a.pdf", "b.pdf"])
+        self.assertEqual(run.tailored_role, "Backend Engineer")
+        self.assertEqual(run.tailored_organization, "Acme PLC")
+        self.assertIn("Found 2 already tailored file(s)", run.summary)
+        snapshot = run.snapshot()
+        self.assertTrue(snapshot["tailored_check"])
+        self.assertEqual(snapshot["tailored_files"], ["a.pdf", "b.pdf"])
+
+    def test_run_tailored_check_failure_is_reported(self):
+        run = web._Run("Read-only tailored files check", 42)
+        with patch.object(pipeline, "find_tailored_files", side_effect=RuntimeError("boom")):
+            web._run_tailored_check(run, self._row(), "a posting")
+        self.assertFalse(run.ok)
+        self.assertEqual(run.status, "failed")
+        self.assertIn("boom", run.error)
+        self.assertIn("boom", run.summary)
+
+    def test_check_run_page_lists_already_tailored_files(self):
+        run = {
+            "id": "r1", "kind": "Read-only tailored files check", "status": "done",
+            "lines": ["Found 2 already tailored file(s)"],
+            "summary": "Found 2 already tailored file(s) for Backend Engineer — Acme PLC.",
+            "changed": [], "ok": True, "tailored_check": True,
+            "tailored_role": "Backend Engineer", "tailored_organization": "Acme PLC",
+            "tailored_files": [
+                "15 - Career & Portfolio/documents/CV/specific/Backend Engineer — Acme PLC.tex",
+                "15 - Career & Portfolio/documents/pdf/specific/Backend Engineer — Acme PLC.pdf",
+            ],
+        }
+        page = web.render_run(run, token="tok", row_id=42).decode("utf-8")
+        self.assertIn("Already tailored files found", page)
+        self.assertIn("Backend Engineer — Acme PLC", page)
+        self.assertIn("Backend Engineer — Acme PLC.pdf", page)
+        self.assertIn("numbered copies", page)
+
+    def test_confirm_run_page_offers_replace_numbered_and_cancel(self):
+        run = {
+            "id": "r2", "kind": "Confirm tailoring", "status": "confirm",
+            "lines": [], "summary": "", "changed": [], "ok": False,
+            "tailored_role": "Backend Engineer", "tailored_organization": "Acme PLC",
+            "tailored_files": [
+                "x/Backend Engineer — Acme PLC.pdf",
+                "x/Backend Engineer — Acme PLC (2).pdf",
+            ],
+            "posting": "Job Title: Backend Engineer", "action": "tailor",
+        }
+        page = web.render_run(run, token="tok", row_id=42).decode("utf-8")
+        self.assertIn("Tailored files already exist", page)
+        self.assertIn('action="/run/r2/tailor-choice"', page)
+        self.assertIn('name="choice" value="replace"', page)
+        self.assertIn('name="choice" value="numbered"', page)
+        self.assertIn('name="choice" value="cancel"', page)
+        self.assertIn("Continue — replace existing files", page)
+        self.assertIn("create numbered copies", page)
+        self.assertIn("keep existing files and mark as tailored", page)
+        self.assertIn('form[action$="/tailor-choice"]', web.SCRIPT)
+
+    def test_review_page_offers_check_tailored_button(self):
+        row = self._row()
+        page = web.render_review(
+            row=row, token="test", view="active", query="", channel="",
+            deadline="", today="2026-11-25", index=1, total=1, upcoming=[],
+            previous_id=None, jobs=[row], entry={}, posting="",
+            telegram_text="", telegram_text_status="ready", telegram_text_url="",
+            auto_open=False, channels=[], total_saved=1, total_archived=0,
+            total_trashed=0,
+        ).decode("utf-8")
+        self.assertIn('name="action" value="check_tailored"', page)
+        self.assertIn("Check tailored files (read-only)", page)
+
+    def test_check_tailored_action_starts_the_read_only_check(self):
+        row = self._row()
+        fake = self.FakeHandler(None, row)
+        started = []
+
+        class FakeThread:
+            def __init__(self, *, target, args, daemon, name):
+                started.append((target, args, name))
+
+            def start(self):
+                pass
+
+        with patch.object(pipeline, "entry_for", return_value={}), patch.object(
+            web.threading, "Thread", FakeThread
+        ):
+            web.ReviewHandler._start_run(
+                fake,
+                "/job/42/run",
+                {
+                    "action": "check_tailored", "posting": "a posting",
+                    "view": "active",
+                },
+                "tok",
+            )
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "queued")
+        run_id = fake.payload["run_id"]
+        self.assertIn(run_id, fake.server.runs)
+        run = fake.server.runs[run_id]
+        self.assertEqual(run.kind, "Read-only tailored files check")
+        self.assertEqual(run.view, "active")
+        self.assertEqual(started[0][0], web._run_tailored_check)
+        self.assertEqual(started[0][1], (run, row, "a posting"))
+        self.assertIn(f"/run/{run_id}", fake.payload["redirect"])
+
+    def test_tailor_action_with_existing_files_asks_before_queueing(self):
+        row = self._row()
+        fake = self.FakeHandler(None, row)
+        form = {
+            "action": "tailor", "posting": "a posting", "view": "active",
+            "gen_cv": "on", "gen_email_letter": "on", "gen_pdf_letter": "on",
+        }
+        with patch.object(pipeline, "entry_for", return_value={}), patch.object(
+            pipeline,
+            "find_tailored_files",
+            return_value=(["a/Backend Engineer — Acme PLC.pdf"], "Backend Engineer", "Acme PLC"),
+        ) as find:
+            web.ReviewHandler._start_run(fake, "/job/42/run", form, "tok")
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "confirm")
+        run = fake.server.runs[fake.payload["run_id"]]
+        self.assertEqual(run.status, "confirm")
+        self.assertEqual(run.kind, "Confirm tailoring")
+        self.assertEqual(run.tailored_files, ["a/Backend Engineer — Acme PLC.pdf"])
+        self.assertEqual(run.tailored_role, "Backend Engineer")
+        self.assertEqual(run.tailored_organization, "Acme PLC")
+        self.assertEqual(run.action, "tailor")
+        self.assertEqual(run.task["action"], "tailor")
+        self.assertEqual(run.task["posting"], "a posting")
+        self.assertTrue(run.gen_cv)
+        self.assertEqual(fake.server.tailor_queue, [])
+        self.assertIsNone(fake.server.active_tailor_run)
+        find.assert_called_once_with("a posting", [])
+
+    def test_tailor_action_without_existing_files_queues_normally(self):
+        row = self._row()
+        fake = self.FakeHandler(None, row)
+        form = {
+            "action": "tailor", "posting": "a posting", "view": "active",
+            "gen_cv": "on",
+        }
+        with patch.object(pipeline, "entry_for", return_value={}), patch.object(
+            pipeline, "find_tailored_files", return_value=([], "Backend Engineer", "Acme PLC")
+        ), patch.object(web, "_start_queued_agent") as start:
+            web.ReviewHandler._start_run(fake, "/job/42/run", form, "tok")
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "queued")
+        run = fake.server.runs[fake.payload["run_id"]]
+        self.assertEqual(run.action, "tailor")
+        start.assert_called_once()
+        self.assertIn(run.id, fake.server.runs)
+
+    def _confirm_run(self, files):
+        run = web._Run("Confirm tailoring", 42)
+        run.status = "confirm"
+        run.action = "tailor"
+        run.task = {"action": "tailor", "posting": "a posting"}
+        run.tailored_files = list(files)
+        run.return_view = "ready_to_apply"
+        return run
+
+    def test_cancel_choice_marks_job_tailored_and_keeps_files(self):
+        from urllib.parse import parse_qs, urlparse
+
+        row = self._row()
+        run = self._confirm_run(["a/Backend Engineer — Acme PLC.pdf"])
+        fake = self.FakeHandler(None, row, {run.id: run})
+        with patch.object(pipeline, "entry_for", return_value={}), patch.object(
+            pipeline, "record"
+        ) as record:
+            web.ReviewHandler._choose_tailor(
+                fake, f"/run/{run.id}/tailor-choice", {"choice": "cancel"}, "tok"
+            )
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(run.status, "done")
+        self.assertTrue(run.ok)
+        self.assertIn("marked as tailored", run.summary)
+        redirect = fake.payload["redirect"]
+        self.assertTrue(redirect.startswith("/ready-to-apply?"))
+        self.assertIn("marked as tailored", parse_qs(urlparse(redirect).query)["msg"][0])
+        record.assert_called_once()
+        args, kwargs = record.call_args
+        self.assertEqual(args[0], "-1001:7")
+        self.assertEqual(kwargs["artifacts"], ["a/Backend Engineer — Acme PLC.pdf"])
+        self.assertTrue(kwargs["tailored"])
+
+    def test_replace_choice_deletes_existing_files_and_queues(self):
+        row = self._row()
+        files = ["a/Backend Engineer — Acme PLC.pdf"]
+        run = self._confirm_run(files)
+        fake = self.FakeHandler(None, row, {run.id: run})
+        with patch.object(
+            pipeline, "entry_for", return_value={"artifacts": files}
+        ), patch.object(
+            pipeline, "delete_tailored_files", return_value=files
+        ) as delete, patch.object(pipeline, "record") as record, patch.object(
+            web, "_start_queued_agent"
+        ) as start:
+            web.ReviewHandler._choose_tailor(
+                fake, f"/run/{run.id}/tailor-choice", {"choice": "replace"}, "tok"
+            )
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "queued")
+        self.assertEqual(fake.payload["redirect"], f"/run/{run.id}?t=tok")
+        delete.assert_called_once_with(files)
+        record.assert_called_once()
+        kwargs = record.call_args.kwargs
+        self.assertEqual(kwargs["artifacts"], [])
+        self.assertFalse(kwargs["tailored"])
+        self.assertEqual(run.status, "running")
+        self.assertEqual(run.kind, "tailor")
+        start.assert_called_once()
+
+    def test_numbered_choice_keeps_existing_files_and_queues(self):
+        row = self._row()
+        files = ["a/Backend Engineer — Acme PLC.pdf"]
+        run = self._confirm_run(files)
+        fake = self.FakeHandler(None, row, {run.id: run})
+        with patch.object(
+            pipeline, "entry_for", return_value={"artifacts": files}
+        ), patch.object(pipeline, "delete_tailored_files") as delete, patch.object(
+            pipeline, "record"
+        ) as record, patch.object(web, "_start_queued_agent") as start:
+            web.ReviewHandler._choose_tailor(
+                fake, f"/run/{run.id}/tailor-choice", {"choice": "numbered"}, "tok"
+            )
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "queued")
+        delete.assert_not_called()
+        record.assert_not_called()
+        self.assertEqual(run.tailored_files, files)
+        self.assertEqual(run.status, "running")
+        self.assertEqual(run.kind, "tailor")
+        start.assert_called_once()
+
+    def test_finished_tailor_run_marks_job_tailored(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            row = self._row()
+            outcome = pipeline.RunOutcome("agent_tailor", [], 0, 0.1, ["filed.pdf"])
+            with patch.object(pipeline, "tailor", return_value=outcome), patch.object(
+                pipeline,
+                "archive_tailored_outputs",
+                return_value=(
+                    ["15 - Career & Portfolio/documents/pdf/specific/Backend Engineer — Acme PLC.pdf"],
+                    "Backend Engineer", "Acme PLC", "generated documents",
+                ),
+            ), patch.object(pipeline, "record") as record, patch.object(
+                pipeline, "safe_print", lambda *args, **kwargs: None
+            ), patch.object(pipeline, "WORK_DIR", Path(tmp) / "pipeline"), patch.object(
+                pipeline, "STATE_FILE", Path(tmp) / "state.json"
+            ), patch.object(pipeline, "INBOX_DIR", Path(tmp) / "inbox"):
+                run = web._Run("tailor", row["id"])
+                web._run_agent_locked(
+                    SimpleNamespace(database=str(Path(tmp) / "jobs.sqlite3")),
+                    run, row, POSTING, "tailor",
+                )
+            self.assertTrue(run.ok)
+            self.assertEqual(run.status, "done")
+            tailored_calls = [
+                call.kwargs for call in record.call_args_list
+                if call.kwargs.get("tailored") is True
+            ]
+            self.assertTrue(tailored_calls)
+            self.assertEqual(
+                tailored_calls[-1]["artifacts"],
+                ["15 - Career & Portfolio/documents/pdf/specific/Backend Engineer — Acme PLC.pdf"],
+            )
+
+
 class ObsidianOpenTests(TempWork):
     """Verifying that Markdown artifacts open in Obsidian and other files open
     with their default app / folder."""
