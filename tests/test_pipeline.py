@@ -633,9 +633,11 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn(str(doc), page)
         self.assertIn('action="/job/9/clean-artifacts"', page)
         self.assertIn("Mark as online", page)
-        # The primary action opens the Telegram post (like "o" on Active),
-        # and the job page stays available as a secondary link.
-        self.assertIn("Open in Telegram (o)", page)
+        # Multi-card lists must not claim the single-job keyboard shortcut:
+        # "o" would otherwise open the first card's post.
+        self.assertIn("Open in Telegram", page)
+        self.assertNotIn("Open in Telegram (o)", page)
+        self.assertNotIn('id="act-open"', page)
         self.assertIn('href="tg://resolve?domain=alpha&amp;post=2"', page)
         self.assertIn('href="/job/9?t=test"', page)
         self.assertIn("Job page", page)
@@ -724,7 +726,9 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Apply this job", page)
         self.assertIn('name="action" value="apply_this_job"', page)
         self.assertIn("Mark as in-person application", page)
-        self.assertIn("Open in Telegram (o)", page)
+        self.assertIn("Open in Telegram", page)
+        self.assertNotIn("Open in Telegram (o)", page)
+        self.assertNotIn('id="act-open"', page)
         self.assertIn('href="tg://resolve?domain=alpha&amp;post=3"', page)
         self.assertIn("Job page", page)
 

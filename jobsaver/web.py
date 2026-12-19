@@ -2647,8 +2647,8 @@ def render_in_person(
         )
         if open_href:
             open_telegram = (
-                f'<a class="btn primary" id="act-open" href="{_e(open_href)}">'
-                f'Open in Telegram (o)</a>'
+                f'<a class="btn primary" href="{_e(open_href)}">'
+                f'Open in Telegram</a>'
             )
         else:
             open_telegram = (
@@ -2813,8 +2813,8 @@ def render_ready_to_apply(
         )
         if open_href:
             open_telegram = (
-                f'<a class="btn primary" id="act-open" href="{_e(open_href)}">'
-                f'Open in Telegram (o)</a>'
+                f'<a class="btn primary" href="{_e(open_href)}">'
+                f'Open in Telegram</a>'
             )
         else:
             open_telegram = (
