@@ -293,9 +293,14 @@ SCRIPT = r"""
   // back to the position the click started from.
 
   // Copy the given text to the clipboard and briefly flip the button label.
+  // Works on secure origins (navigator.clipboard) and falls back to
+  // document.execCommand for insecure origins (e.g. opening the UI on a LAN IP).
   var copyToClipboard = function (text, button) {
     if (!text) return;
-    navigator.clipboard.writeText(text).then(function () {
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
       var original = button && button.textContent;
       if (button) {
         button.textContent = "Copied!";
@@ -307,7 +312,33 @@ SCRIPT = r"""
           button.classList.remove("copied");
         }
       }, 900);
-    }, function () {});
+    };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(finish, function () {
+          fallbackCopy(text, button, finish);
+        });
+      } else {
+        fallbackCopy(text, button, finish);
+      }
+    } catch (err) {
+      fallbackCopy(text, button, finish);
+    }
+  };
+
+  var fallbackCopy = function (text, button, done) {
+    var ta = document.createElement("textarea");
+    ta.value = text;
+    ta.readOnly = true;
+    ta.style.position = "absolute";
+    ta.style.left = "-9999px";
+    ta.style.top = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+    document.body.removeChild(ta);
+    if (ok) done();
   };
 
   // A page that started loading before that input must not drag the reader
