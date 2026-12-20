@@ -882,6 +882,12 @@ class Store:
     def get_scan_audit(self, audit_id: int) -> Optional[sqlite3.Row]:
         return self._conn.execute("SELECT * FROM scan_audit WHERE id = ?", (audit_id,)).fetchone()
 
+    def find_scan_audit_by_link(self, link: str) -> Optional[sqlite3.Row]:
+        """Find one audited post by its stored Telegram link."""
+        return self._conn.execute(
+            "SELECT * FROM scan_audit WHERE link = ? ORDER BY id DESC LIMIT 1", (link,)
+        ).fetchone()
+
     def reevaluate_scan_audit(self, matcher: Any) -> int:
         """Reclassify all retained texts with the supplied current matcher."""
         updated = 0
@@ -995,9 +1001,13 @@ class Store:
         return {"included": included, "added": added, "active": int(active), "hidden": int(hidden)}
 
     def promote_scan_audit(self, audit_id: int, exclude_symbol: str = "!") -> Optional[int]:
-        """Add an included audit post to the review queue, without sending to Telegram."""
+        """Add an audited post to the review queue, without sending to Telegram.
+
+        Works for INCLUDE, EXCLUDE, and UNMATCHED decisions so a user can
+        manually rescue an excluded or unmatched post into active review.
+        """
         row = self.get_scan_audit(audit_id)
-        if row is None or row["decision"] != "INCLUDE":
+        if row is None:
             return None
         existing = self.find_saved(int(row["chat_id"]), int(row["message_id"]))
         if existing:

@@ -3164,6 +3164,12 @@ def render_analysis(
             local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
               {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
               <button class="primary" type="submit">Add / restore to active review</button></form>'''
+        elif not saved_id and result != "INCLUDE":
+            # Excluded or unmatched posts that are not yet saved can also be
+            # rescued into the active review list without changing any rule.
+            local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+              {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
+              <button class="primary" type="submit">Add to active review</button></form>'''
         elif saved_id and not saved_deleted:
             local_action = (
                 '<span class="muted">Hidden from active jobs by the current rules</span> '
@@ -3209,6 +3215,20 @@ def render_analysis(
         pager = f'<div class="row" style="margin:10px 0"><span class="muted">Showing {(page-1)*page_size+1}–{min(page*page_size,total)} of {total}</span> <a class="btn" href="/analysis?{_e(prev_link)}">Previous</a> <span>Page {page} of {pages}</span> <a class="btn" href="/analysis?{_e(next_link)}">Next</a></div>'
     body = f'''
 {notice}
+<section class="card">
+  <h2>Add audited post to active review</h2>
+  <p class="sub">Paste a Telegram post link (e.g. https://t.me/c/1234567890/42 or https://t.me/channel/42)
+  to add an excluded or unmatched audited post to the active review list without changing any rule.</p>
+  <form method="post" action="/analysis/promote-by-link/action" style="margin-top:8px">
+    {_token_input(token)}
+    <input type="hidden" name="decision" value="{_e(decision)}">
+    <input type="hidden" name="q" value="{_e(query)}">
+    <input type="hidden" name="page" value="{int(page)}">
+    <label style="display:block;font-size:12px;margin-bottom:4px">Telegram post link</label>
+    <input name="link" type="url" placeholder="https://t.me/..." style="width:100%;min-height:42px" required>
+    <button class="primary" type="submit" style="margin-top:8px">Add to active review</button>
+  </form>
+</section>
 <section class="card">
   <h2>Rule analysis</h2>
   <p>Posts examined: {sum(counts.values())} · Included: {counts.get('INCLUDE', 0)} · Excluded: {counts.get('EXCLUDE', 0)} · Unmatched: {counts.get('UNMATCHED', 0)}</p>
@@ -4539,6 +4559,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._cleanup_overdue(form, token)
             elif method == "POST" and path.startswith("/analysis/item/") and path.endswith("/action"):
                 self._analysis_item_action(path, form, token)
+            elif method == "POST" and path == "/analysis/promote-by-link/action":
+                self._promote_scan_audit_by_link(form, token)
             elif method == "POST" and path.startswith("/job/") and path.endswith("/open-artifact"):
                 self._open_saved_artifact(path, form, token)
             elif method == "POST" and path.startswith("/job/") and path.endswith("/clean-artifacts"):
@@ -5514,7 +5536,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 saved_id = store.promote_scan_audit(
                     audit_id, self.server.config.filters.exclude_symbol
                 )
-                msg = "Post added to the active review list." if saved_id else "Only currently included posts can be added."
+                msg = "Post added to the active review list." if saved_id else "That post is already active or could not be added."
             elif action == "trash":
                 audit = store.get_scan_audit(audit_id)
                 saved = (
@@ -5549,6 +5571,34 @@ class ReviewHandler(BaseHTTPRequestHandler):
         }
         if undo_id:
             params["undo"] = str(undo_id)
+        self._json(200, {"ok": True, "msg": msg, "redirect": f"/analysis?{urlencode(params)}"})
+
+    def _promote_scan_audit_by_link(self, form: Mapping[str, str], token: str) -> None:
+        """Look up an audited post by its Telegram link and add it to active review."""
+        link = (form.get("link") or "").strip()
+        if not link:
+            self._json(400, {"ok": False, "error": "Paste a Telegram link first."})
+            return
+        with self._store() as store:
+            audit = store.find_scan_audit_by_link(link)
+            if audit is None:
+                params = {
+                    "t": token,
+                    "msg": "No audited post found with that Telegram link.",
+                    "decision": form.get("decision", ""),
+                    "q": form.get("q", ""),
+                    "page": form.get("page", "1") if form.get("page", "1").isdigit() else "1",
+                }
+                self._json(200, {"ok": False, "error": params["msg"], "redirect": f"/analysis?{urlencode(params)}"})
+                return
+            saved_id = store.promote_scan_audit(int(audit["id"]), self.server.config.filters.exclude_symbol)
+            msg = "Post added to the active review list." if saved_id else "That post is already active or could not be added."
+        params = {
+            "t": token, "msg": msg,
+            "decision": form.get("decision", ""),
+            "q": form.get("q", ""),
+            "page": form.get("page", "1") if form.get("page", "1").isdigit() else "1",
+        }
         self._json(200, {"ok": True, "msg": msg, "redirect": f"/analysis?{urlencode(params)}"})
 
     def _rescan_analysis(self, form: Mapping[str, str], token: str) -> None:
