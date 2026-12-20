@@ -2241,6 +2241,18 @@ Requirements:
         self.assertEqual(organization, "Ethiopian Construction Works Corporation")
         self.assertEqual(source, "local model")
 
+    def test_local_model_call_disables_reasoning_for_short_json(self):
+        response = self._model_response(
+            "Electrical Engineer", "Ethiopian Construction Works Corporation"
+        )
+        with patch("urllib.request.urlopen", return_value=response) as urlopen:
+            pipeline.identify_application(self.LABELLED)
+        request = urlopen.call_args.args[0]
+        payload = json.loads(request.data.decode("utf-8"))
+        self.assertEqual(payload["reasoning_effort"], "none")
+        self.assertEqual(payload["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertGreaterEqual(payload["max_tokens"], 300)
+
     def test_model_role_can_mix_with_fallback_organization(self):
         response = self._model_response("Electrical Engineer", "")
         with patch("urllib.request.urlopen", return_value=response):

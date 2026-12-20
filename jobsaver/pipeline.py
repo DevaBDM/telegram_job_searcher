@@ -393,6 +393,56 @@ def _is_generic_heading(line: str) -> bool:
     return False
 
 
+def local_chat_completion(
+    messages: Sequence[Mapping[str, str]],
+    *,
+    max_tokens: int = 400,
+    timeout: float = 60.0,
+) -> str:
+    """Ask the local OpenAI-compatible server and return the message content.
+
+    Reasoning models such as Qwen3 spend their token budget on hidden reasoning
+    before writing the answer.  With a small ``max_tokens`` the visible content
+    is empty or a truncated JSON object, so thinking is disabled for these
+    short structured tasks.  If a model ignores that setting and the response
+    is cut off, retry once with a larger budget.
+    """
+    endpoint = (os.environ.get("LLAMA_SERVER_URL") or DEFAULT_ENDPOINT).rstrip("/")
+    model = os.environ.get("LLAMA_SERVER_MODEL", "local")
+    api_key = os.environ.get("LLAMA_SERVER_API_KEY", "")
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    last_content = ""
+    for budget in (max_tokens, max(max_tokens * 4, 1600)):
+        payload = {
+            "model": model,
+            "temperature": 0,
+            "max_tokens": budget,
+            "reasoning_effort": "none",
+            "chat_template_kwargs": {"enable_thinking": False},
+            "messages": list(messages),
+        }
+        request = urllib.request.Request(
+            endpoint + "/chat/completions",
+            data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                result = json.loads(response.read().decode("utf-8", errors="replace"))
+            choice = result["choices"][0]
+            content = str(choice["message"]["content"])
+        except (OSError, ValueError, KeyError, IndexError, TypeError, urllib.error.URLError):
+            return last_content
+        last_content = content
+        if content.strip() and choice.get("finish_reason") != "length":
+            return content
+    return last_content
+
+
 def identify_application(
     posting: str, *, identity_context: str = "", timeout: float = 25.0
 ) -> tuple[str, str, str]:
@@ -408,49 +458,30 @@ def identify_application(
 
     # ---- 1. Try the local model first (most accurate) ----
     model_role, model_org = "", ""
-    endpoint = os.environ.get("LLAMA_SERVER_URL", DEFAULT_ENDPOINT).rstrip("/")
-    model = os.environ.get("LLAMA_SERVER_MODEL", "local")
-    api_key = os.environ.get("LLAMA_SERVER_API_KEY", "")
-    payload = {
-        "model": model,
-        "temperature": 0,
-        "max_tokens": 160,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Extract the exact job title and hiring organization from the job posting. "
-                    "Return only a JSON object with string fields role and organization. "
-                    "Use empty strings when the posting does not state a value. Do not use a "
-                    "Telegram channel, staffing agency, or source name as the employer unless "
-                    "the posting identifies it as the hiring organization. Never invent details."
-                ),
-            },
-            {
-                "role": "user",
-                "content": (
-                    clean[:16000]
-                    + ("\n\nOriginal saved Telegram post for title/employer identification:\n" + context[:8000]
-                       if context else "")
-                ),
-            },
-        ],
-    }
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    request = urllib.request.Request(
-        endpoint + "/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=headers,
-        method="POST",
-    )
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Extract the exact job title and hiring organization from the job posting. "
+                "Return only a JSON object with string fields role and organization. "
+                "Use empty strings when the posting does not state a value. Do not use a "
+                "Telegram channel, staffing agency, or source name as the employer unless "
+                "the posting identifies it as the hiring organization. Never invent details."
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                clean[:16000]
+                + ("\n\nOriginal saved Telegram post for title/employer identification:\n" + context[:8000]
+                   if context else "")
+            ),
+        },
+    ]
     valid_model_role = False
     valid_model_org = False
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.loads(response.read().decode("utf-8", errors="replace"))
-        content = str(result["choices"][0]["message"]["content"])
+        content = local_chat_completion(messages, max_tokens=300, timeout=timeout)
         start = content.find("{")
         if start >= 0:
             extracted, _end = json.JSONDecoder().raw_decode(content[start:])

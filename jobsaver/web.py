@@ -57,7 +57,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping, Optional
 from urllib.parse import parse_qs, quote, urlencode, urlparse, urlsplit
-from urllib import request as _urlrequest
 
 from . import console as console_module
 from . import pipeline, tailor_models
@@ -5501,11 +5500,6 @@ class ReviewHandler(BaseHTTPRequestHandler):
         Falls back to ``online`` with an empty message if the LLM is
         unreachable or returns garbage.
         """
-        endpoint = (
-            os.environ.get("LLAMA_SERVER_URL", "http://127.0.0.1:1234/v1").rstrip("/")
-            + "/chat/completions"
-        )
-        model = os.environ.get("LLAMA_SERVER_MODEL", "local")
         system = (
             "You classify how a job posting should be applied for. "
             "Return ONLY a JSON object with fields: types, message, email, subject, "
@@ -5523,8 +5517,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "otherwise return an empty string. Do not invent a subject. "
             "link: the application/form URL if link applies, else empty string. "
             "phone: the phone number if telegram applies, else empty string. "
-            "credentials: true if the posting asks the applicant to provide credentials "
-            "(certificates, transcripts, credentials documents), else false. "
+            "credentials: true only if the posting asks for credential documents such as "
+            "certificates, transcripts, degrees, or licenses; a CV or cover letter alone is "
+            "not credentials. "
             "single_pdf: true if the posting asks for one combined/single PDF of the "
             "application documents, else false. "
             "Base your answer only on the posting text. Do not explain outside JSON."
@@ -5534,20 +5529,6 @@ class ReviewHandler(BaseHTTPRequestHandler):
             + posting[:12000]
             + '\n\nClassify as JSON: {"types": ["..."], "message": "...", "email": "...", '
             '"subject": "...", "link": "...", "phone": "...", "credentials": false, "single_pdf": false}'
-        )
-        payload = {
-            "model": model,
-            "temperature": 0,
-            "max_tokens": 220,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-        }
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = _urlrequest.Request(
-            endpoint, data=data, headers={"Content-Type": "application/json"},
-            method="POST",
         )
         result: dict[str, str] = {
             "type": "online",
@@ -5567,9 +5548,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
         priority = ["email", "link", "telegram", "button", "others", "in_person"]
         try:
-            with _urlrequest.urlopen(req, timeout=30) as response:
-                parsed = json.loads(response.read().decode("utf-8", errors="replace"))
-            content = str(parsed["choices"][0]["message"]["content"])
+            content = pipeline.local_chat_completion(
+                [
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                max_tokens=400,
+                timeout=60.0,
+            )
             start = content.find("{")
             if start >= 0:
                 extracted, _end = json.JSONDecoder().raw_decode(content[start:])
