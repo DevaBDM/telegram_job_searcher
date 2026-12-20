@@ -163,6 +163,7 @@ button.danger:hover { background: #4a2020; }
 .similar-nav .btn { background: #2b2440; border-color: #584776; color: #e4d8ff; }
 .similar-nav .btn:hover { background: #3a3054; }
 .sub { color: #8f99a4; font-size: 12.5px; }
+.apply-label { color: #aeb7c1; font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
 .chip { display: inline-block; font-size: 11.5px; padding: 1px 7px; margin-left: 6px;
         border-radius: 999px; background: #223042; color: #9fc7f5; border: 1px solid #2c435c; }
 .chip.ok { background: #1e3a2a; color: #a6e3b8; border-color: #2c5a3f; }
@@ -170,6 +171,13 @@ button.danger:hover { background: #4a2020; }
 .apply-message { display: block; margin: 10px 0; padding: 10px 12px; border-radius: 6px;
                  background: #1e2430; border: 1px solid #2c435c; color: #c7d2e0;
                  font-size: 13px; line-height: 1.4; }
+.copy-btn { font-size: 11px; padding: 2px 8px; margin-left: 6px; border-radius: 4px;
+            background: #262b33; border: 1px solid #39414b; color: #c7d2e0; cursor: pointer; }
+.copy-btn:hover { background: #303743; }
+.copy-btn.copied { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
+.apply-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
+.apply-row .value { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px;
+                    overflow-wrap: anywhere; }
 .expired { color: #ff9b9b; }
 .soon { color: #ffd28a; }
 .none { color: #7d8792; }
@@ -281,6 +289,27 @@ SCRIPT = r"""
   history.scrollRestoration = "manual";
   var scrollKey = "jobsaver-review-scroll";
   // Bumped on every real scroll input (wheel, touch, keys, scrollbar drag).
+  // A page that started loading before that input must not drag the reader
+  // back to the position the click started from.
+
+  // Copy the given text to the clipboard and briefly flip the button label.
+  var copyToClipboard = function (text, button) {
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(function () {
+      var original = button && button.textContent;
+      if (button) {
+        button.textContent = "Copied!";
+        button.classList.add("copied");
+      }
+      setTimeout(function () {
+        if (button) {
+          button.textContent = original || "Copy";
+          button.classList.remove("copied");
+        }
+      }, 900);
+    }, function () {});
+  };
+
   // A page that started loading before that input must not drag the reader
   // back to the position the click started from.
   var scrollMark = 0;
@@ -1589,6 +1618,105 @@ def _action_form(
 # --------------------------------------------------------------------------- #
 # Pages
 # --------------------------------------------------------------------------- #
+def _apply_detail_chip(label: str, value: str, *, url: str | None = None) -> str:
+    """One copyable detail row: label, value (link or text), and a copy button."""
+    escaped = _e(value)
+    if url:
+        value_html = f'<a href="{_e(url)}" target="_blank" rel="noreferrer" class="value">{escaped}</a>'
+    else:
+        value_html = f'<span class="value">{escaped}</span>'
+    # Embed the raw value as a JSON string inside a double-quoted HTML attribute;
+    # escape HTML-special characters so the attribute stays well-formed.
+    js_value = json.dumps(value)
+    for ch, ent in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ('"', "&quot;"), ("'", "&#x27;")):
+        js_value = js_value.replace(ch, ent)
+    return (
+        '<div class="apply-row">'
+        f'<span class="sub" style="white-space:nowrap">{_e(label)}:</span>'
+        f'{value_html}'
+        f'<button class="copy-btn" type="button" title="Copy {_e(label)}" '
+        f"onclick=\"copyToClipboard({js_value}, this)\">Copy</button>"
+        '</div>'
+    )
+
+
+def _apply_details_html(row: Optional[Mapping[str, Any]], apply_error: str = "") -> str:
+    """HTML for the identified apply method display on a job card.
+
+    Shows the stored apply details (email, subject, link, phone as copyable
+    rows, plus mode/credentials/single-PDF notes), ``Not identified`` when
+    nothing has been identified yet, or an error string when identification
+    failed.
+    """
+    if row is None:
+        return ""
+    if apply_error:
+        return (
+            f'<span class="apply-message apply-error" style="color:#ffb4b4">'
+            f'Error: {_e(apply_error)}</span>'
+        )
+
+    mode = str(_value(row, "apply_mode", "") or "").strip()
+    email = str(_value(row, "apply_email", "") or "").strip()
+    subject = str(_value(row, "apply_subject", "") or "").strip()
+    link = str(_value(row, "apply_link", "") or "").strip()
+    phone = str(_value(row, "apply_phone", "") or "").strip()
+    credentials = str(_value(row, "apply_credentials", 0) or 0) == "1"
+    single_pdf = str(_value(row, "apply_single_pdf", 0) or 0) == "1"
+
+    rows_html: list[str] = []
+    if email:
+        rows_html.append(_apply_detail_chip("Email", email))
+    if subject:
+        rows_html.append(_apply_detail_chip("Subject", subject))
+    if link:
+        rows_html.append(_apply_detail_chip("Application link", link, url=link))
+    if phone:
+        rows_html.append(_apply_detail_chip("Phone", phone))
+
+    message_parts: list[str] = []
+    note = str(_value(row, "apply_note", "") or "").strip()
+    if note:
+        message_parts.append(note)
+    if mode == "button":
+        message_parts.append("Apply button: click manually")
+    elif mode == "in_person":
+        message_parts.append("In person: walk in to apply")
+    elif mode == "others":
+        message_parts.append("Other method: see note above")
+    elif mode == "email" and not email:
+        message_parts.append("Apply by email")
+    elif mode == "link" and not link:
+        message_parts.append("Apply via application link")
+    elif mode == "telegram" and not phone:
+        message_parts.append("Apply via Telegram")
+    elif mode == "online":
+        if link:
+            message_parts.append(f"Apply via link: {link}")
+        elif phone:
+            message_parts.append(f"Apply via Telegram: {phone}")
+        else:
+            message_parts.append("Apply online")
+    if credentials:
+        message_parts.append("Credentials requested")
+    if single_pdf:
+        message_parts.append("Single combined PDF requested")
+
+    detail = "".join(rows_html)
+    if message_parts:
+        detail += (
+            '<div class="apply-message apply-ok" style="margin-top:6px">'
+            + _e(" · ".join(message_parts))
+            + "</div>"
+        )
+    elif not rows_html:
+        return (
+            '<span class="apply-message apply-none" style="color:#8f99a4">'
+            "Not identified</span>"
+        )
+    return detail
+
+
 def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
     """Build the human-readable application note from stored apply details."""
     if not row:
@@ -1632,25 +1760,6 @@ def _build_apply_message(row: Optional[Mapping[str, Any]]) -> str:
     if str(_value(row, "apply_single_pdf", 0) or 0) == "1":
         parts.append("Single combined PDF requested")
     return " · ".join(parts)
-
-
-def _apply_details_html(apply_message: str, apply_error: str = "") -> str:
-    """HTML for the identified apply method display on a job card.
-
-    Shows the stored apply details, ``Not identified`` when nothing has been
-    identified yet, or an error string when identification failed.
-    """
-    if apply_error:
-        return (
-            f'<span class="apply-message apply-error" style="color:#ffb4b4">'
-            f'Error: {_e(apply_error)}</span>'
-        )
-    if apply_message:
-        return f'<span class="apply-message apply-ok">{_e(apply_message)}</span>'
-    return (
-        '<span class="apply-message apply-none" style="color:#8f99a4">'
-        'Not identified</span>'
-    )
 
 
 def _open_outlook_draft(
@@ -2478,7 +2587,7 @@ def render_review(
       <section class="posting-action-group">
         <span class="posting-group-label">Identified apply method</span>
         <div class="posting-action-buttons">
-          {_apply_details_html(apply_message, apply_error)}
+          {_apply_details_html(row, apply_error)}
         </div>
       </section>
   </div>
@@ -2684,6 +2793,8 @@ def render_in_person(
     <dt>posted</dt><dd>{_e(_day(_value(row, "message_date")) or "unknown")}</dd>
     <dt>telegram</dt><dd>{link_cell}</dd>
   </dl>
+  <p class="sub apply-label" style="margin-top:10px">How to apply</p>
+  {_apply_details_html(row)}
   {artifact_block}
   {paste_tailor}
   <div class="row" style="margin-top:10px">
@@ -2915,7 +3026,6 @@ def render_ready_to_apply(
         )
         # Identify application button + identified methods display.
         has_posting = bool(entry.get("posting"))
-        apply_message_rta = _build_apply_message(row)
         identify_disabled = ' disabled' if not has_posting else ''
         identify_title = (
             'Paste the job posting first.'
@@ -2955,7 +3065,7 @@ def render_ready_to_apply(
     {mark_in_person}
     {trash_job}
   </div>
-  {_apply_details_html(apply_message_rta, apply_error)}
+  {_apply_details_html(row, apply_error)}
 </article>''')
 
     if cards:

@@ -761,7 +761,8 @@ class WebReviewRenderTests(unittest.TestCase):
         page = web.render_ready_to_apply(
             token="test", rows=[row], ready_to_apply_count=1, total_saved=1,
         ).decode()
-        self.assertIn("Email: hr@example.com", page)
+        self.assertIn("hr@example.com", page)
+        self.assertIn("Copy", page)
 
     def test_render_ready_to_apply_shows_apply_online(self):
         row = {
@@ -802,16 +803,25 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn("Error: Paste the full job posting first before identifying.", page)
 
     def test_apply_details_html_not_identified(self):
-        html = web._apply_details_html("")
+        html = web._apply_details_html({})
         self.assertIn("Not identified", html)
 
     def test_apply_details_html_with_message(self):
-        html = web._apply_details_html("Email: hr@example.com")
-        self.assertIn("Email: hr@example.com", html)
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "apply_mode": "email", "apply_email": "hr@example.com",
+            "apply_subject": "Application", "apply_phone": "+251 91 123 4567",
+            "matched": "Engineer",
+        }
+        html = web._apply_details_html(row)
+        self.assertIn("hr@example.com", html)
+        self.assertIn("Application</span>", html)
+        self.assertIn("+251 91 123 4567", html)
+        self.assertIn("Copy", html)
         self.assertNotIn("Not identified", html)
 
     def test_apply_details_html_with_error(self):
-        html = web._apply_details_html("", "Something went wrong")
+        html = web._apply_details_html({}, "Something went wrong")
         self.assertIn("Error: Something went wrong", html)
         self.assertNotIn("Not identified", html)
 
