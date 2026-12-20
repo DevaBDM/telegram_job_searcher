@@ -341,6 +341,9 @@ SCRIPT = r"""
     if (ok) done();
   };
 
+  // Expose so inline onclick attributes on copy buttons can reach it.
+  window.copyToClipboard = copyToClipboard;
+
   // A page that started loading before that input must not drag the reader
   // back to the position the click started from.
   var scrollMark = 0;
