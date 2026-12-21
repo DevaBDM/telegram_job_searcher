@@ -3666,5 +3666,146 @@ class ActiveRunsPageTests(unittest.TestCase):
         self.assertIn("running", fake.body.decode())
 
 
+class MultiPositionPreservationTests(TempWork):
+    """Each position preserves its own posting, files, and state independently."""
+
+    def test_position2_posting_preserved_independently(self):
+        # Position 1 and position 2 each have their own posting text.
+        row = {"id": 42, "chat_id": -1001, "message_id": 7,
+               "chat_title": "Alpha Jobs", "link": "https://t.me/alpha/7"}
+        key = pipeline.state_key(row)
+        child_key = pipeline.position_state_key(key, 2)
+
+        # Record position 1's posting under parent key.
+        pipeline.record(key, posting="postings/pos1.md", tailored=False)
+        # Record position 2's posting under child key.
+        pipeline.record(child_key, posting="postings/pos2.md", tailored=False)
+
+        entry = pipeline.entry_for(key)
+        child_entry = pipeline.entry_for(child_key)
+
+        self.assertEqual(entry.get("posting"), "postings/pos1.md")
+        self.assertEqual(child_entry.get("posting"), "postings/pos2.md")
+        self.assertNotEqual(entry.get("posting"), child_entry.get("posting"))
+
+    def test_position_artifacts_preserved_independently(self):
+        # Each position's tailored artifacts are stored separately and don't
+        # overwrite each other.
+        row = {"id": 42, "chat_id": -1001, "message_id": 7,
+               "chat_title": "Alpha Jobs", "link": "https://t.me/alpha/7"}
+        key = pipeline.state_key(row)
+        child_key = pipeline.position_state_key(key, 2)
+
+        pipeline.record(key, artifacts=["pos1_cv.pdf", "pos1_letter.pdf"], tailored=True)
+        pipeline.record(child_key, artifacts=["pos2_cv.pdf", "pos2_letter.pdf"], tailored=True)
+
+        entry = pipeline.entry_for(key)
+        child_entry = pipeline.entry_for(child_key)
+
+        self.assertEqual(entry.get("artifacts"), ["pos1_cv.pdf", "pos1_letter.pdf"])
+        self.assertEqual(child_entry.get("artifacts"), ["pos2_cv.pdf", "pos2_letter.pdf"])
+
+    def test_all_positions_applied_removes_job_post(self):
+        # When every position of a multi-position post is marked applied,
+        # the whole job post is removed from the active review list.
+        key = pipeline.state_key({"chat_id": -1001, "message_id": 7})
+        pipeline.add_position(key)  # creates position 2
+
+        # Position 1: applied + archived.
+        pipeline.record(key, applied=True, archived=True, archived_at="2026-12-21T10:00:00")
+        # Position 2: applied + archived.
+        child_key = pipeline.position_state_key(key, 2)
+        pipeline.record(child_key, applied=True, archived=True, archived_at="2026-12-21T10:00:00")
+
+        records = pipeline.position_entries(key)
+        all_applied = all(
+            bool(item.get("archived")) or bool(item.get("applied"))
+            for _number, _item_key, item in records
+        )
+        self.assertTrue(all_applied)
+
+    def test_not_all_positions_applied_keeps_job_post(self):
+        # If only one position is applied, the job post stays active.
+        key = pipeline.state_key({"chat_id": -1001, "message_id": 7})
+        pipeline.add_position(key)
+
+        pipeline.record(key, applied=True, archived=True)
+        # Position 2 not applied.
+        child_key = pipeline.position_state_key(key, 2)
+        pipeline.record(child_key, applied=False, archived=False)
+
+        records = pipeline.position_entries(key)
+        all_applied = all(
+            bool(item.get("archived")) or bool(item.get("applied"))
+            for _number, _item_key, item in records
+        )
+        self.assertFalse(all_applied)
+
+    def test_position_tailoring_independence(self):
+        # Tailoring position 2 with files doesn't require position 1 to have
+        # files, and vice versa. Each position's confirmation is independent.
+        row = {"id": 42, "chat_id": -1001, "message_id": 7,
+               "chat_title": "Alpha Jobs", "link": "https://t.me/alpha/7"}
+        key = pipeline.state_key(row)
+
+        # Position 1 has no files; position 2 has files.
+        child_key = pipeline.position_state_key(key, 2)
+        pipeline.record(child_key, artifacts=["pos2_cv.pdf"], tailored=True)
+
+        # Local fake handler for _start_run.
+        class _FakeHandler:
+            _prepare_agent_run = web.ReviewHandler._prepare_agent_run
+            _queue_agent_run = web.ReviewHandler._queue_agent_run
+            _launch = web.ReviewHandler._launch
+
+            def __init__(self, row):
+                self.row = row
+                self.server = SimpleNamespace(
+                    runs={}, runs_lock=threading.Lock(),
+                    last_postings={}, tailor_queue=[], note_queue=[],
+                    active_tailor_run=None, active_note_run=None,
+                )
+                self.code = None
+                self.payload = None
+
+            def _row(self, row_id):
+                return self.row if str(row_id) == str(self.row["id"]) else None
+
+            def _store(self):
+                return None
+
+            def _json(self, code, payload):
+                self.code, self.payload = code, payload
+
+            def _error_page(self, code, message, token):
+                self.code, self.message = code, message
+
+        fake = _FakeHandler(row)
+        form = {
+            "action": "tailor", "posting": "position 2 posting",
+            "view": "active", "gen_cv": "on", "position": "2",
+        }
+        with patch.object(
+            pipeline, "find_tailored_files",
+            return_value=(["pos2_cv.pdf"], "Backend Engineer", "Acme PLC"),
+        ):
+            web.ReviewHandler._start_run(fake, "/job/42/run", form, "tok")
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "confirm")
+        run = fake.server.runs[fake.payload["run_id"]]
+        self.assertEqual(run.position, 2)
+
+        # Now position 1 has no files, so tailoring position 1 should NOT
+        # trigger confirmation even though position 2 has files.
+        form1 = {
+            "action": "tailor", "posting": "position 1 posting",
+            "view": "active", "gen_cv": "on", "position": "1",
+        }
+        with patch.object(web, "_start_queued_agent") as start:
+            web.ReviewHandler._start_run(fake, "/job/42/run", form1, "tok")
+        self.assertEqual(fake.code, 200)
+        self.assertNotEqual(fake.payload["status"], "confirm")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

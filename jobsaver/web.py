@@ -5664,7 +5664,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is not None:
             key = pipeline.state_key(row)
             entry = pipeline.entry_for(key)
-            posting = _posting_text(row, entry, self.server.last_postings.get(int(row["id"]), ""))
+            posting = _posting_text(
+                row, entry, self.server.last_postings.get((int(row["id"]), 1), "")
+            )
             upcoming = rows[index:]
             previous_id = _previous_id(rows, int(row["id"]))
             telegram_text, telegram_text_status = self._ensure_post_text(row)
@@ -7027,7 +7029,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
         posting = form.get("posting", "")
         letter_structure = form.get("letter_structure", "").strip()
-        self.server.last_postings[int(row["id"])] = posting
+        position = _position_from_form(form)
+        # Store the pasted posting per position so each position's textarea
+        # shows its own text when the page is reloaded.
+        self.server.last_postings[(int(row["id"]), position)] = posting
         status = form.get("status", "researching")
         applied_date = form.get("applied_date", "").strip()
         if action == "note_applied":
@@ -7055,7 +7060,6 @@ class ReviewHandler(BaseHTTPRequestHandler):
         gen_email_letter = form.get("gen_email_letter") == "on"
         gen_pdf_letter = form.get("gen_pdf_letter") == "on"
         gen_cv = form.get("gen_cv") == "on"
-        position = _position_from_form(form)
         if action == "letter":
             # The legacy "letter" action is cover-letter only by definition.
             gen_cv = False
