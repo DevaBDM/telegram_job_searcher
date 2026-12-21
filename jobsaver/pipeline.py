@@ -566,7 +566,8 @@ def identify_application(
 
 
 def _filename_part(value: str, *, limit: int = 100) -> str:
-    value = re.sub(r'[<>:"/\\|?*&\x00-\x1f]', "-", value)
+    value = value.replace("&", " and ")
+    value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "-", value)
     value = re.sub(r"\s+", " ", value).strip(" .")
     value = value[:limit].strip(" .")
     return value or "Unknown"
