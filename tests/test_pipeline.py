@@ -697,11 +697,11 @@ class WebReviewRenderTests(unittest.TestCase):
         ).decode()
         self.assertIn('action="/job/9/run"', page)
         self.assertIn('name="posting"', page)
-        self.assertIn('name="action" value="tailor"', page)
-        self.assertIn('name="gen_cv"', page)
-        self.assertIn('name="gen_email_letter"', page)
-        self.assertIn('name="gen_pdf_letter"', page)
+        self.assertIn('name="position" value="1"', page)
+        self.assertIn('id="posting-input-inp-1"', page)
         self.assertIn("Tailor selected", page)
+        self.assertIn("Create/update job note (position 1)", page)
+        self.assertIn("Not pasted", page)
 
     def test_render_ready_to_apply_lists_tailored_jobs(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -3076,6 +3076,30 @@ def render_in_person(
         job_page = f"/job/{_e(row_id)}?t={quote(token)}"
         records = _position_records(row)
         artifacts = _all_position_artifacts(records)
+        # Per-position paste + tailor editors straight from this tab.
+        paste_editors = ""
+        for number, _item_key, entry in records:
+            position_posting = _posting_text(row, entry, "")
+            chip_class = "chip ok" if position_posting else "chip"
+            chip_label = "Pasted ✓" if position_posting else "Not pasted"
+            paste_editors += (
+                f'<section class="position-editor" id="position-{number}" '
+                f'data-position="{number}" style="margin-top:12px">'
+                f'<div class="row position-heading">'
+                f'<strong>Position {number}</strong>'
+                f'{_position_status_badges(entry)}'
+                f'</div>'
+                f'<form method="post" action="/job/{_e(row_id)}/run">'
+                f'{_token_input(token)}'
+                f'<input type="hidden" name="position" value="{number}">'
+                f'<label class="posting-label" for="posting-input-{number}">Full job posting</label>'
+                f'<textarea id="posting-input-{number}" name="posting" '
+                f'placeholder="Paste the full job description here">{_e(position_posting)}</textarea>'
+                f'<span class="{chip_class}">{chip_label}</span>'
+                f'<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
+                f'Tailor selected</button></form>'
+                f'</section>'
+            )
         if artifacts:
             items = _artifact_action_items(
                 artifacts,
@@ -3143,26 +3167,70 @@ def render_in_person(
   <input type="hidden" name="return_view" value="in_person">
   <button name="action" value="clear_in_person">Remove from in-person list</button>
 </form>'''
-        # Paste + tailor: generate tailored documents straight from the
-        # in-person page without navigating back to Active first.
-        paste_tailor = (
-            f'<form method="post" action="/job/{_e(row_id)}/run" style="margin-top:8px">'
-            f'{_token_input(token)}'
-            '<input type="hidden" name="view" value="in_person">'
-            '<input type="hidden" name="return_view" value="in_person">'
-            '<input type="hidden" name="action" value="tailor">'
-            '<label style="display:block;font-size:12px;margin-bottom:4px">Paste full job posting</label>'
-            f'<textarea name="posting" placeholder="Paste the full job description here" '
-            'style="width:100%;min-height:70px"></textarea>'
-            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-top:6px">'
-            '<input type="checkbox" name="gen_cv" checked> CV</label>'
-            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px">'
-            '<input type="checkbox" name="gen_email_letter" checked> Email cover letter</label>'
-            '<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px">'
-            '<input type="checkbox" name="gen_pdf_letter" checked> PDF cover letter</label>'
-            '<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
-            'Tailor selected</button></form>'
-        )
+        # Per-position paste + tailor editors straight from the in-person page.
+        paste_editors = ""
+        for number, _item_key, entry in records:
+            position_posting = _posting_text(row, entry, "")
+            chip_class = "chip ok" if position_posting else "chip"
+            chip_label = "Pasted ✓" if position_posting else "Not pasted"
+            paste_editors += (
+                f'<section class="position-editor" id="position-inp-{number}" '
+                f'data-position="{number}" style="margin-top:12px">'
+                f'<div class="row position-heading">'
+                f'<strong>Position {number}</strong>'
+                f'{_position_status_badges(entry)}'
+                f'</div>'
+                f'<form method="post" action="/job/{_e(row_id)}/run">'
+                f'{_token_input(token)}'
+                f'<input type="hidden" name="view" value="in_person">'
+                f'<input type="hidden" name="return_view" value="in_person">'
+                f'<input type="hidden" name="position" value="{number}">'
+                f'<label class="posting-label" for="posting-input-inp-{number}">Full job posting</label>'
+                f'<textarea id="posting-input-inp-{number}" name="posting" '
+                f'placeholder="Paste the full job description here">{_e(position_posting)}</textarea>'
+                f'<span class="{chip_class}">{chip_label}</span>'
+                f'<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
+                f'Tailor selected</button></form>'
+                f'</section>'
+            )
+        # Job-note buttons per position (like the Active tab).
+        note_buttons = ""
+        for number, _item_key, entry in records:
+            status = str(entry.get("status") or "researching")
+            note_buttons += (
+                f'<form method="post" action="/job/{_e(row_id)}/run" style="display:inline-flex;gap:6px;margin-top:6px">'
+                f'{_token_input(token)}'
+                f'<input type="hidden" name="view" value="in_person">'
+                f'<input type="hidden" name="return_view" value="in_person">'
+                f'<input type="hidden" name="position" value="{number}">'
+                f'<input type="hidden" name="action" value="note">'
+                f'<input type="hidden" name="status" value="{_e(status)}">'
+                f'<button type="submit" formtarget="_blank">Create/update job note (position {number})</button>'
+                f'</form>'
+            )
+            if entry.get("applied"):
+                note_buttons += (
+                    f'<span class="chip ok">applied — position {number}</span>'
+                )
+        # Online-applied dual jobs: Mark applied + cover letter (like Active tab).
+        online_note_buttons = ""
+        if _value(row, "archived_at", None):
+            online_note_buttons = (
+                f'<form method="post" action="/job/{_e(row_id)}/run" style="display:inline-flex;gap:6px;margin-top:6px">'
+                f'{_token_input(token)}'
+                f'<input type="hidden" name="view" value="in_person">'
+                f'<input type="hidden" name="return_view" value="in_person">'
+                f'<input type="hidden" name="position" value="1">'
+                f'<input type="hidden" name="action" value="note_applied">'
+                f'<input type="hidden" name="status" value="applied">'
+                f'<input type="hidden" name="applied_date" value="{date.today().isoformat()}">'
+                f'<input type="hidden" name="gen_email_letter" value="on">'
+                f'<input type="hidden" name="gen_pdf_letter" value="on">'
+                f'<input type="hidden" name="gen_cv" value="on">'
+                f'<button class="success" type="submit" formtarget="_blank">'
+                f'Mark applied + cover letter (position 1)</button>'
+                f'</form>'
+            )
         mark_applied_in_person = f'''
 <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex"
       onsubmit="return confirm('Mark this in-person application as applied? It will leave the in-person list and move to Archive.')">
@@ -3228,7 +3296,9 @@ def render_in_person(
   <p class="sub apply-label" style="margin-top:10px">How to apply</p>
   {_apply_details_html(row)}
   {artifact_block}
-  {paste_tailor}
+  {paste_editors}
+  {note_buttons}
+  {online_note_buttons}
   <div class="row" style="margin-top:10px">
     {open_telegram}
     {telegram_web}
@@ -3315,6 +3385,30 @@ def render_ready_to_apply(
         job_page = f"/job/{_e(row_id)}?t={quote(token)}"
         records = _position_records(row)
         artifacts = _all_position_artifacts(records)
+        # Per-position paste + tailor editors straight from this tab.
+        paste_editors = ""
+        for number, _item_key, entry in records:
+            position_posting = _posting_text(row, entry, "")
+            chip_class = "chip ok" if position_posting else "chip"
+            chip_label = "Pasted ✓" if position_posting else "Not pasted"
+            paste_editors += (
+                f'<section class="position-editor" id="position-{number}" '
+                f'data-position="{number}" style="margin-top:12px">'
+                f'<div class="row position-heading">'
+                f'<strong>Position {number}</strong>'
+                f'{_position_status_badges(entry)}'
+                f'</div>'
+                f'<form method="post" action="/job/{_e(row_id)}/run">'
+                f'{_token_input(token)}'
+                f'<input type="hidden" name="position" value="{number}">'
+                f'<label class="posting-label" for="posting-input-{number}">Full job posting</label>'
+                f'<textarea id="posting-input-{number}" name="posting" '
+                f'placeholder="Paste the full job description here">{_e(position_posting)}</textarea>'
+                f'<span class="{chip_class}">{chip_label}</span>'
+                f'<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
+                f'Tailor selected</button></form>'
+                f'</section>'
+            )
         if artifacts:
             items = _artifact_action_items(
                 artifacts,
@@ -3491,6 +3585,7 @@ def render_ready_to_apply(
     <dt>telegram</dt><dd>{link_cell}</dd>
   </dl>
   {artifact_block}
+  {paste_editors}
   <div class="row" style="margin-top:10px">
     {apply_identify}
     {apply_this}
