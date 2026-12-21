@@ -1404,8 +1404,108 @@ def duplicate_path(outcome: RunOutcome) -> str | None:
 # --------------------------------------------------------------------------- #
 # Small state file: what has already been handed to the agents
 # --------------------------------------------------------------------------- #
+POSITION_SEP = "#pos-"
+
+
 def state_key(row: Mapping[str, Any]) -> str:
     return f"{row['chat_id']}:{row['message_id']}"
+
+
+def base_state_key(key: str) -> str:
+    """Return the parent job key for either a parent or a position key."""
+    return str(key).split(POSITION_SEP, 1)[0]
+
+
+def position_number(key: str) -> int:
+    """Position number encoded in a state key (1 for the parent key)."""
+    text = str(key)
+    if POSITION_SEP not in text:
+        return 1
+    try:
+        return max(1, int(text.split(POSITION_SEP, 1)[1]))
+    except (TypeError, ValueError):
+        return 1
+
+
+def position_state_key(key: str, position: int = 1) -> str:
+    """State key for one position of a job post.
+
+    Position 1 keeps the legacy parent key (``chat_id:message_id``) so all
+    existing state files and single-position flows remain compatible.
+    """
+    base = base_state_key(key)
+    try:
+        number = max(1, int(position or 1))
+    except (TypeError, ValueError):
+        number = 1
+    return base if number == 1 else f"{base}{POSITION_SEP}{number}"
+
+
+def position_entries(
+    key: str,
+    *,
+    base_entry: Mapping[str, Any] | None = None,
+    state: Mapping[str, dict[str, Any]] | None = None,
+) -> list[tuple[int, str, dict[str, Any]]]:
+    """Ordered ``(number, state_key, entry)`` for every position of a post."""
+    base = base_state_key(key)
+    if state is None:
+        state = load_state()
+    first = (
+        dict(base_entry)
+        if base_entry is not None
+        else dict(state.get(base) or {})
+    )
+    numbers = {1}
+    for item_key in state:
+        if item_key != base and base_state_key(item_key) == base:
+            number = position_number(item_key)
+            if number > 1:
+                numbers.add(number)
+    try:
+        declared = int(first.get("position_count") or 1)
+    except (TypeError, ValueError):
+        declared = 1
+    for number in range(2, max(1, declared) + 1):
+        numbers.add(number)
+    entries: list[tuple[int, str, dict[str, Any]]] = []
+    for number in sorted(numbers):
+        item_key = position_state_key(base, number)
+        if number == 1:
+            entry = first
+        else:
+            entry = dict(state.get(item_key) or {})
+        entries.append((number, item_key, entry))
+    return entries
+
+
+def add_position(key: str) -> tuple[str, int]:
+    """Register another position under one post without copying saved rows."""
+    base = base_state_key(key)
+    with _STATE_LOCK:
+        state = load_state()
+        existing = [
+            position_number(item_key)
+            for item_key in state
+            if base_state_key(item_key) == base
+        ]
+        try:
+            declared = int((state.get(base) or {}).get("position_count") or 1)
+        except (TypeError, ValueError):
+            declared = 1
+        number = max([1, declared, *existing]) + 1
+        parent = dict(state.get(base) or {})
+        parent["position_count"] = number
+        parent["updated_at"] = now_iso()
+        state[base] = parent
+        child_key = position_state_key(base, number)
+        child = dict(state.get(child_key) or {})
+        child.setdefault("artifacts", [])
+        child.setdefault("created_at", now_iso())
+        child["updated_at"] = now_iso()
+        state[child_key] = child
+        save_state(state)
+    return child_key, number
 
 
 def load_state() -> dict[str, dict[str, Any]]:

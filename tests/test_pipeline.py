@@ -3411,5 +3411,129 @@ class ParallelQueueTests(unittest.TestCase):
         self.assertNotIn(letter, note_files)
 
 
+class MultiPositionStateTests(TempWork):
+    """Per-position state keys under one saved post."""
+
+    def test_position_state_key_keeps_position_one_as_parent(self):
+        key = pipeline.state_key({"chat_id": -1001, "message_id": 7})
+        self.assertEqual(pipeline.position_state_key(key, 1), key)
+        self.assertEqual(pipeline.position_state_key(key, 2), key + "#pos-2")
+        self.assertEqual(pipeline.base_state_key(key + "#pos-3"), key)
+
+    def test_add_position_creates_child_entry_and_bumps_count(self):
+        key = pipeline.state_key({"chat_id": -1001, "message_id": 7})
+        child1, n1 = pipeline.add_position(key)
+        self.assertEqual(n1, 2)
+        self.assertEqual(child1, key + "#pos-2")
+        state = pipeline.load_state()
+        self.assertEqual(state[key]["position_count"], 2)
+        self.assertEqual(state[child1]["artifacts"], [])
+        child2, n2 = pipeline.add_position(key)
+        self.assertEqual(n2, 3)
+        self.assertEqual(child2, key + "#pos-3")
+        state = pipeline.load_state()
+        self.assertEqual(state[key]["position_count"], 3)
+
+    def test_position_entries_lists_all_positions(self):
+        key = pipeline.state_key({"chat_id": -1001, "message_id": 7})
+        pipeline.add_position(key)
+        pipeline.add_position(key)
+        entries = pipeline.position_entries(key)
+        self.assertEqual([number for number, _k, _e in entries], [1, 2, 3])
+        self.assertEqual(entries[0][1], key)
+
+
+class MultiPositionRenderTests(TempWork):
+    """The review page renders one posting editor per position."""
+
+    def test_review_renders_one_editor_per_position(self):
+        row = {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Acme", "link": "https://t.me/alpha/7",
+        }
+        key = pipeline.state_key(row)
+        pipeline.add_position(key)
+        try:
+            page = web.render_review(
+                row=row, token="test", view="active", query="", channel="",
+                deadline="", today="2026-11-25",
+                index=1, total=1, upcoming=[], previous_id=None, jobs=[row], entry={},
+                posting="", telegram_text="", telegram_text_status="ready",
+                telegram_text_url="", auto_open=False, channels=[], total_saved=1,
+                total_archived=0, total_trashed=0,
+            ).decode()
+        finally:
+            pipeline.record(key, position_count=1)
+        self.assertEqual(page.count("<textarea"), 2)
+        self.assertIn('id="position-1"', page)
+        self.assertIn('id="position-2"', page)
+        self.assertIn("Add another position", page)
+
+
+class MultiPositionReadyTests(TempWork):
+    """Ready to apply / in person use per-position artifacts."""
+
+    def test_ready_position_detects_artifacts_in_non_primary_position(self):
+        root = Path(self._tmp.name)
+        doc = root / "cv.pdf"
+        doc.write_bytes(b"%PDF-1.4")
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": "email",
+            "apply_email": "hr@example.com", "matched": "Engineer",
+            "archived_at": None,
+        }
+        key = pipeline.state_key(row)
+        pipeline.record(key, artifacts=[], tailored=False)
+        child_key = pipeline.position_state_key(key, 2)
+        pipeline.record(child_key, artifacts=[str(doc)], tailored=True)
+        with patch.object(pipeline, "VAULT_ROOT", root):
+            self.assertTrue(web._row_has_ready_position(row))
+            self.assertTrue(web._row_has_tailored_position(row))
+            self.assertFalse(web._row_all_positions_archived(row))
+
+    def test_all_positions_archived_when_every_position_archived(self):
+        key = pipeline.state_key({"chat_id": -1, "message_id": 2})
+        pipeline.record(key, archived=True)
+        child_key = pipeline.position_state_key(key, 2)
+        pipeline.record(child_key, archived=True)
+        row = {"chat_id": -1, "message_id": 2}
+        self.assertTrue(web._row_all_positions_archived(row))
+
+
+class MultiPositionRunTests(TempWork):
+    """Failed / step-limit tailoring is flagged per position and retryable."""
+
+    def test_tailor_failure_flags_position_failed_and_incomplete(self):
+        key = pipeline.state_key({"chat_id": -1001, "message_id": 7})
+        row = {"id": 42, "chat_id": -1001, "message_id": 7,
+               "chat_title": "Alpha Jobs", "link": "https://t.me/alpha/7"}
+        run = web._Run("tailor", row["id"])
+        run.position = 2
+        run.task = {"row": dict(row), "posting": POSTING, "action": "tailor",
+                    "status": "", "applied_date": "", "letter_structure": "",
+                    "similar_ids": [], "gen_email_letter": True,
+                    "gen_pdf_letter": True, "gen_cv": True, "position": 2,
+                    "queue_type": "tailor"}
+        failed = pipeline.RunOutcome("agent_tailer", [], 1, 0.1, [])
+        failed.output = ["stopped after 25 steps"]
+        with patch.object(pipeline, "tailor", return_value=failed), patch.object(
+            pipeline, "safe_print", lambda *args, **kwargs: None
+        ), patch.object(pipeline, "WORK_DIR", Path(self._tmp.name) / "pipeline"), patch.object(
+            pipeline, "STATE_FILE", Path(self._tmp.name) / "state.json"
+        ), patch.object(pipeline, "INBOX_DIR", Path(self._tmp.name) / "inbox"):
+            web._run_agent_locked(
+                SimpleNamespace(database=str(Path(self._tmp.name) / "jobs.sqlite3")),
+                run, row, POSTING, "tailor", position=2,
+            )
+        child_key = pipeline.position_state_key(key, 2)
+        entry = pipeline.entry_for(child_key)
+        self.assertTrue(entry.get("failed"))
+        self.assertTrue(entry.get("incomplete"))
+        self.assertEqual(run.status, "failed")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

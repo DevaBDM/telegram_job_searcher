@@ -910,6 +910,10 @@ SCRIPT = r"""
     };
     var id = map[e.key];
     if (!id) return;
+    // Multi-card / list pages (in person, ready to apply) render no
+    // single-job "act-open", so the o / Enter shortcut must not open
+    // anything there.
+    if (id === "act-open" && !document.getElementById("act-open")) return;
     var el = document.getElementById(id);
     if (!el) return;
     e.preventDefault();
@@ -1572,6 +1576,474 @@ def _posting_text(row: Mapping[str, Any], entry: Mapping[str, Any], last: str) -
         except OSError:
             return ""
     return ""
+
+
+def _position_from_form(form: Mapping[str, str]) -> int:
+    try:
+        return max(1, int(str(form.get("position") or "1")))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _position_state_key(row: Mapping[str, Any], position: int = 1) -> str:
+    return pipeline.position_state_key(pipeline.state_key(row), position)
+
+
+def _position_entry(row: Mapping[str, Any], position: int = 1) -> dict[str, Any]:
+    return pipeline.entry_for(_position_state_key(row, position))
+
+
+def _position_records(
+    row: Mapping[str, Any],
+    *,
+    base_entry: Mapping[str, Any] | None = None,
+    state: Mapping[str, dict[str, Any]] | None = None,
+) -> list[tuple[int, str, dict[str, Any]]]:
+    base_key = pipeline.state_key(row)
+    if state is None:
+        state = pipeline.load_state()
+    if base_entry is None:
+        base_entry = dict(pipeline.entry_for(base_key) or {})
+    return pipeline.position_entries(base_key, base_entry=base_entry, state=state)
+
+
+def _all_position_artifacts(records: list[tuple[int, str, dict[str, Any]]]) -> list[str]:
+    artifacts: list[str] = []
+    seen: set[str] = set()
+    for _number, _key, entry in records:
+        for item in _existing_artifacts(entry):
+            if item not in seen:
+                seen.add(item)
+                artifacts.append(item)
+    return artifacts
+
+
+def _row_has_ready_position(
+    row: Mapping[str, Any],
+    state: Mapping[str, dict[str, Any]] | None = None,
+    *,
+    base_entry: Mapping[str, Any] | None = None,
+) -> bool:
+    records = _position_records(row, base_entry=base_entry, state=state)
+    return any(
+        not bool(entry.get("archived")) and bool(_existing_artifacts(entry))
+        for _number, _key, entry in records
+    )
+
+
+def _row_has_tailored_position(
+    row: Mapping[str, Any],
+    state: Mapping[str, dict[str, Any]] | None = None,
+    *,
+    base_entry: Mapping[str, Any] | None = None,
+) -> bool:
+    records = _position_records(row, base_entry=base_entry, state=state)
+    return any(bool(_existing_artifacts(entry)) for _number, _key, entry in records)
+
+
+def _row_all_positions_archived(
+    row: Mapping[str, Any],
+    state: Mapping[str, dict[str, Any]] | None = None,
+    *,
+    base_entry: Mapping[str, Any] | None = None,
+) -> bool:
+    records = _position_records(row, base_entry=base_entry, state=state)
+    return bool(records) and all(bool(entry.get("archived")) for _n, _k, entry in records)
+
+
+def _record_positions_archived(row: Mapping[str, Any], archived: bool) -> int:
+    now = pipeline.now_iso()
+    updated = 0
+    for _number, item_key, entry in _position_records(row):
+        if not entry:
+            continue
+        if archived:
+            pipeline.record(item_key, archived=True, archived_at=now)
+        else:
+            pipeline.record(item_key, archived=False, archived_at="")
+        updated += 1
+    return updated
+
+
+def _last_posting(server: Any, row_id: Any, position: int = 1) -> str:
+    try:
+        number = int(row_id)
+    except (TypeError, ValueError):
+        return ""
+    store = getattr(server, "last_postings", None)
+    if not isinstance(store, dict):
+        return ""
+    value = store.get((number, max(1, int(position))))
+    if value is not None:
+        return str(value)
+    if max(1, int(position)) == 1:
+        return str(store.get(number) or "")
+    return ""
+
+
+def _remember_last_posting(server: Any, row_id: Any, position: int, text: str) -> None:
+    try:
+        number = int(row_id)
+    except (TypeError, ValueError):
+        return
+    store = getattr(server, "last_postings", None)
+    if not isinstance(store, dict):
+        store = {}
+        try:
+            server.last_postings = store
+        except Exception:  # noqa: BLE001
+            return
+    store[(number, max(1, int(position)))] = text
+
+
+def _remember_posting(
+    row: Mapping[str, Any],
+    key: str,
+    entry: Mapping[str, Any],
+    text: str,
+) -> str:
+    body = (text or "").strip()
+    if not body:
+        return str(entry.get("posting") or "")
+    recorded = str(entry.get("posting") or "")
+    if recorded and _recorded_posting_text(entry).strip() == body:
+        return recorded
+    try:
+        path = pipeline.write_posting(
+            body,
+            link=_value(row, "link") or None,
+            channel=_value(row, "chat_title") or None,
+            posted=_value(row, "message_date") or None,
+        )
+    except ValueError:
+        return recorded
+    relative = pipeline.rel(path)
+    pipeline.record(key, posting=relative)
+    return relative
+
+
+def _position_save_form(
+    row_id: Any,
+    token: str,
+    view: str,
+    query: str,
+    channel: str,
+    deadline: str,
+    include_tailored: bool,
+    *,
+    action: str,
+    position: int,
+    label: str,
+    kind: str = "",
+    return_view: str = "",
+    confirm: str = "",
+) -> str:
+    extra = _hidden_filters(token, view, query, channel, deadline, include_tailored)
+    if return_view:
+        extra += f'<input type="hidden" name="return_view" value="{_e(return_view)}">'
+    if confirm:
+        onsubmit = f" onsubmit=\"return confirm('{confirm}')\""
+    else:
+        onsubmit = ""
+    klass = f' class="{kind}"' if kind else ""
+    return (
+        f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex"{onsubmit}>'
+        f"{extra}"
+        f'<input type="hidden" name="action" value="{_e(action)}">'
+        f'<input type="hidden" name="position" value="{_e(position)}">'
+        f"<button{klass} type=\"submit\">{_e(label)}</button>"
+        f"</form>"
+    )
+
+
+def _position_status_controls(entry: Mapping[str, Any], position: int = 1) -> str:
+    status_options = pipeline.note_status_options()
+    selected_status = str(entry.get("status") or "researching")
+    if selected_status not in status_options:
+        selected_status = status_options[0] if status_options else "researching"
+    applied_date_value = str(entry.get("applied_date") or "")
+    if selected_status in SUBMITTED_STATUSES and not applied_date_value:
+        applied_date_value = date.today().isoformat()
+    status_choices = "".join(
+        f'<option value="{_e(status)}"{" selected" if status == selected_status else ""}>{_e(status.title())}</option>'
+        for status in status_options
+    )
+    suffix = "" if position == 1 else f"-pos-{position}"
+    return (
+        f"\n    <div class=\"note-status-controls\" data-position=\"{_e(position)}\">\n"
+        f"      <label class=\"note-field\" for=\"note-status{suffix}\">Job note status\n"
+        f"        <select id=\"note-status{suffix}\" name=\"status\" data-note-status>{status_choices}</select>\n"
+        f"      </label>\n"
+        f"      <label class=\"note-field\" for=\"applied-date{suffix}\">Applied date\n"
+        f"        <input id=\"applied-date{suffix}\" type=\"date\" name=\"applied_date\" data-note-status-date value=\"{_e(applied_date_value)}\">\n"
+        f"      </label>\n"
+        f"      <span class=\"sub\">Applied jobs move to Archive, along with their similar posts, and leave the active list.</span>\n"
+        f"    </div>\n"
+    )
+
+
+def _position_letter_structure_select(position: int = 1) -> str:
+    suffix = "" if position == 1 else f"-pos-{position}"
+    return (
+        f'<select id="letter-structure{suffix}" name="letter_structure" data-letter-structure>\n'
+        f'      <option value="body_only">Body only — just the core paragraph(s)</option>\n'
+        f'      <option value="body_closing">Body + closing (thank you)</option>\n'
+        f'      <option value="email_opening_body_closing" selected>Opening + body + closing (standard email)</option>\n'
+        f'      <option value="email_opening_academic_body_closing">Academic opening + body + closing</option>\n'
+        f'      <option value="academic_opening_body_closing">Academic opening + body + closing (formal)</option>\n'
+        f"</select>"
+    )
+
+
+def _position_tool_buttons(position: int, *, include_letter_boxes: bool = True) -> str:
+    boxes = (
+        '<fieldset class="gen-select">\n'
+        '            <legend>Generate</legend>\n'
+        '            <label class="gen-checkbox">\n'
+        '              <input type="checkbox" name="gen_email_letter" checked> Email cover letter\n'
+        '            </label>\n'
+        '            <label class="gen-checkbox">\n'
+        '              <input type="checkbox" name="gen_pdf_letter" checked> PDF cover letter\n'
+        '            </label>\n'
+        '            <label class="gen-checkbox">\n'
+        '              <input type="checkbox" name="gen_cv" checked> CV\n'
+        '            </label>\n'
+        "          </fieldset>"
+        if include_letter_boxes
+        else ""
+    )
+    tailor_id = ' id="act-tailor"' if position == 1 else ""
+    note_id = ' id="act-j"' if position == 1 else ""
+    return (
+        '<div class="posting-action-groups">\n'
+        '      <section class="posting-action-group">\n'
+        '        <span class="posting-group-label">Application documents</span>\n'
+        '        <div class="posting-action-buttons">\n'
+        f"{boxes}"
+        f'          <button class="primary"{tailor_id} name="action" value="tailor" formtarget="_blank">Tailor selected</button>\n'
+        f'          <button name="action" value="check_tailored" formtarget="_blank" title="Read-only check for tailored files that already exist for this job.">Check tailored files (read-only)</button>\n'
+        "        </div>\n"
+        "      </section>\n"
+        '      <section class="posting-action-group">\n'
+        '        <span class="posting-group-label">Job notes and status</span>\n'
+        '        <div class="posting-action-buttons">\n'
+        f'          <button{note_id} name="action" value="note" formtarget="_blank">Create/update job note (j)</button>\n'
+        f'          <button name="action" value="note_applied" formtarget="_blank">Mark applied + include cover letter</button>\n'
+        f'          <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>\n'
+        "        </div>\n"
+        "      </section>\n"
+        '      <section class="posting-action-group research-group">\n'
+        '        <span class="posting-group-label">Research</span>\n'
+        '        <div class="posting-action-buttons">\n'
+        f'          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>\n'
+        "        </div>\n"
+        "      </section>\n"
+        "</div>"
+    )
+
+
+def _position_status_badges(entry: Mapping[str, Any]) -> str:
+    chips: list[str] = []
+    if entry.get("tailored"):
+        chips.append('<span class="chip ok">tailored</span>')
+    if entry.get("incomplete"):
+        chips.append('<span class="chip warn">tailoring incomplete — retryable</span>')
+    elif entry.get("failed"):
+        chips.append('<span class="chip warn">tailoring failed — retryable</span>')
+    if entry.get("archived"):
+        chips.append('<span class="chip warn">archived</span>')
+    status = str(entry.get("status") or "").strip()
+    if status and status != "researching":
+        chips.append(f'<span class="chip">{_e(status)}</span>')
+    return "".join(chips)
+
+
+def _step_limit_outcome(outcome: pipeline.RunOutcome) -> bool:
+    text = "\n".join(str(line) for line in (outcome.output or []))
+    detail = f"{outcome.summary()}\n{text}"
+    return bool(re.search(
+        r"step limit|stopped after \d+ steps|stopped at the step limit|max steps",
+        detail,
+        re.IGNORECASE,
+    ))
+
+
+def _position_run_form_html(
+    row_id: Any,
+    token: str,
+    view: str,
+    query: str,
+    channel: str,
+    deadline: str,
+    include_tailored: bool,
+    similar_ids: list[Any],
+    number: int,
+    entry: Mapping[str, Any],
+    posting_text: str,
+) -> str:
+    suffix = "" if number == 1 else f"-pos-{number}"
+    has_posting = bool(
+        (posting_text or "").strip() or str(entry.get("posting") or "").strip()
+    )
+    chip_class = "chip ok" if has_posting else "chip"
+    chip_label = "Pasted ✓" if has_posting else "Not pasted"
+    chip = f'<span class="{chip_class}">{chip_label}</span>'
+    return (
+        f'<section class="position-editor" id="position-{_e(number)}" data-position="{_e(number)}">\n'
+        f'  <div class="row position-heading">\n'
+        f'    <strong>Position {_e(number)}</strong>\n'
+        f'    {_position_status_badges(entry)}\n'
+        f'  </div>\n'
+        f'  <form method="post" action="/job/{_e(row_id)}/run">\n'
+        f"{_hidden_filters(token, view, query, channel, deadline, include_tailored)}"
+        f'    <input type="hidden" name="position" value="{_e(number)}">\n'
+        f'    <input type="hidden" name="similar_ids" value="{_e(",".join(str(item) for item in similar_ids))}">\n'
+        f'    <label class="posting-label" for="posting-input{suffix}">Full job posting</label>\n'
+        f'    <textarea id="posting-input{suffix}" name="posting" placeholder="Paste the full job description here">{_e(posting_text)}</textarea>\n'
+        f"{chip}\n"
+        f'    <label class="posting-label" for="letter-structure{suffix}">Cover letter structure (hint to the model)</label>\n'
+        f"{_position_letter_structure_select(number)}\n"
+        f"{_position_status_controls(entry, number)}\n"
+        f"{_position_tool_buttons(number)}\n"
+        f"  </form>\n"
+        f"{_position_artifacts_html(row_id, token, view, query, channel, deadline, include_tailored, number, entry)}\n"
+        f"</section>"
+    )
+
+
+def _position_artifacts_html(
+    row_id: Any,
+    token: str,
+    view: str,
+    query: str,
+    channel: str,
+    deadline: str,
+    include_tailored: bool,
+    number: int,
+    entry: Mapping[str, Any],
+) -> str:
+    existing_artifacts = _existing_artifacts(entry)
+    job_page = _review_query(
+        token, view=view, query=query, channel=channel, deadline=deadline,
+        include_tailored=include_tailored, row_id=row_id,
+    )
+    filters = (
+        _filter_inputs(view, query, channel, deadline, include_tailored)
+        + f'<input type="hidden" name="position" value="{_e(number)}">'
+    )
+    archive_form = _position_save_form(
+        row_id, token, view, query, channel, deadline, include_tailored,
+        action="restore_position" if entry.get("archived") else "archive_position",
+        position=number,
+        label="Restore position" if entry.get("archived") else "Archive position",
+        kind="success" if entry.get("archived") else "",
+    )
+    if not existing_artifacts:
+        return (
+            f'<div class="position-artifacts" data-position="{_e(number)}">\n'
+            f'<p class="sub">No tailored files for this position yet.</p>\n'
+            f"{archive_form}\n"
+            f"</div>"
+        )
+    items = _artifact_action_items(
+        existing_artifacts,
+        token,
+        f"/job/{_e(row_id)}/open-artifact",
+        referer=job_page,
+        filters=filters,
+    )
+    clean_form = (
+        f'<form method="post" action="/job/{_e(row_id)}/clean-artifacts"\n'
+        f" onsubmit=\"return confirm('{_CLEAN_JOB_CONFIRM}')\">\n"
+        f"{_hidden_filters(token, view, query, channel, deadline, include_tailored)}"
+        f'<button class="danger" type="submit">Clean this job\'s files</button>\n'
+        f"</form>"
+        if number == 1
+        else ""
+    )
+    return (
+        f'<div class="position-artifacts" data-position="{_e(number)}">\n'
+        f'<strong>Tailored documents — Position {_e(number)}</strong>\n'
+        f"<ul>{items}</ul>\n"
+        f'<div class="row" style="margin-top:8px">\n'
+        f"{clean_form}"
+        f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">\n'
+        f"{_hidden_filters(token, view, query, channel, deadline, include_tailored)}"
+        f'<input type="hidden" name="position" value="{_e(number)}">\n'
+        f'<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>\n'
+        f"</form>\n"
+        f"{archive_form}\n"
+        f'<span class="sub">Only this job. The header button clears every job.</span>\n'
+        f"</div></div>"
+    )
+
+
+def _position_card_section(
+    row_id: Any,
+    token: str,
+    link_cell: str,
+    job_page: str,
+    number: int,
+    entry: Mapping[str, Any],
+) -> str:
+    existing_artifacts = _existing_artifacts(entry)
+    if existing_artifacts:
+        items = _artifact_action_items(
+            existing_artifacts,
+            token,
+            f"/job/{_e(row_id)}/open-artifact",
+            referer=_in_person_query(token),
+            filters=(
+                '<input type="hidden" name="return_view" value="in_person">'
+                '<input type="hidden" name="view" value="in_person">'
+                f'<input type="hidden" name="position" value="{_e(number)}">'
+            ),
+        )
+        archive_action = "restore_position" if entry.get("archived") else "archive_position"
+        archive_label = "Restore position" if entry.get("archived") else "Archive position"
+        archive_kind = "success" if entry.get("archived") else ""
+        archive_form = _position_save_form(
+            row_id, token, "in_person", "", "", "", False,
+            action=archive_action, position=number,
+            label=archive_label, kind=archive_kind,
+        )
+        artifact_block = (
+            '<div class="artifact-block"><strong>Tailored documents — Position '
+            f'{_e(number)}</strong>'
+            f'<ul class="artifact-list">{items}</ul>'
+            '<div class="row" style="margin-top:8px">'
+            f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="return_view" value="in_person">'
+            '<input type="hidden" name="view" value="in_person">'
+            f'<input type="hidden" name="position" value="{_e(number)}">'
+            '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
+            f"{archive_form}"
+            '</div></div>'
+        )
+    else:
+        artifact_block = (
+            f'<p class="sub">No tailored files yet for position {_e(number)}.</p>'
+        )
+    return (
+        f'<section class="position-section" data-position="{_e(number)}">\n'
+        f"{_position_status_badges(entry)}\n"
+        f"{artifact_block}\n"
+        f"</section>"
+    )
+
+
+def _run_position(run: Any) -> int:
+    try:
+        return max(1, int(getattr(run, "position", 1) or 1))
+    except (TypeError, ValueError):
+        return 1
+
+
+def _run_state_key(run: Any, row: Mapping[str, Any] | None) -> str:
+    if row is None:
+        return ""
+    return _position_state_key(row, _run_position(run))
 
 
 def _filter_inputs(
@@ -2276,28 +2748,15 @@ def render_review(
 
     preview = _posting_preview(posting)
     show_block = f'<pre class="show" id="show-text" hidden>{_e(preview)}</pre>'
-    status_options = pipeline.note_status_options()
-    selected_status = str(entry.get("status") or "researching")
-    if selected_status not in status_options:
-        selected_status = status_options[0] if status_options else "researching"
-    applied_date_value = str(entry.get("applied_date") or "")
-    if selected_status in SUBMITTED_STATUSES and not applied_date_value:
-        applied_date_value = date.today().isoformat()
-    status_choices = "".join(
-        f'<option value="{_e(status)}"{" selected" if status == selected_status else ""}>{_e(status.title())}</option>'
-        for status in status_options
+    position_records = _position_records(row, base_entry=entry)
+    position_editors = "".join(
+        _position_run_form_html(
+            row_id, token, view, query, channel, deadline, include_tailored,
+            similar_ids, number, pos_entry,
+            posting if number == 1 else _posting_text(row, pos_entry, ""),
+        )
+        for number, _item_key, pos_entry in position_records
     )
-    note_status_controls = f'''
-    <div class="note-status-controls">
-      <label class="note-field" for="note-status">Job note status
-        <select id="note-status" name="status">{status_choices}</select>
-      </label>
-      <label class="note-field" for="applied-date">Applied date
-        <input id="applied-date" type="date" name="applied_date" value="{_e(applied_date_value)}">
-      </label>
-      <span class="sub">Applied jobs move to Archive, along with their similar posts, and leave the active list.</span>
-    </div>
-'''
     telegram_content = f"""
 <div class="card">
   <div class="row"><strong>Telegram post text</strong><span class="sub">text only · media is not loaded</span></div>
@@ -2325,37 +2784,6 @@ def render_review(
         upcoming_html = (
             '<div class="card"><strong>Up next</strong>'
             f'<ul class="queue">{"".join(items)}</ul></div>'
-        )
-
-    artifacts = ""
-    existing_artifacts = _existing_artifacts(entry)
-    if existing_artifacts:
-        job_page = _review_query(
-            token, view=view, query=query, channel=channel, deadline=deadline,
-            include_tailored=include_tailored, row_id=_value(row, "id"),
-        )
-        items = _artifact_action_items(
-            existing_artifacts,
-            token,
-            f"/job/{_e(_value(row, 'id'))}/open-artifact",
-            referer=job_page,
-            filters=_filter_inputs(view, query, channel, deadline, include_tailored),
-        )
-        artifacts = (
-            f'<div class="card"><strong>Last run produced</strong>'
-            f'<ul>{items}</ul>'
-            f'<div class="row" style="margin-top:8px">'
-            f'<form method="post" action="/job/{_e(_value(row, "id"))}/clean-artifacts"'
-            f' onsubmit="return confirm(\'{_CLEAN_JOB_CONFIRM}\')">'
-            f'{_hidden_filters(token, view, query, channel, deadline, include_tailored)}'
-            f'<button class="danger" type="submit">Clean this job\'s files</button>'
-            f'</form>'
-            f'<form method="post" action="/job/{_e(_value(row, "id"))}/move-to-desktop">'
-            f'{_hidden_filters(token, view, query, channel, deadline, include_tailored)}'
-            f'<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
-            f'</form>'
-            f'<span class="sub">Only this job. The header button clears every job.</span>'
-            f'</div></div>'
         )
 
     posted = _day(_value(row, "message_date")) or "unknown"
@@ -2541,56 +2969,12 @@ def render_review(
     includes a cover letter; adding one is a separate explicit action. AI work
     opens its progress in a new tab, so you can keep reviewing jobs here.
   </p>
-  <form method="post" action="/job/{_e(row_id)}/run">
+  {position_editors}
+  <form method="post" action="/job/{_e(row_id)}/action" style="margin-top:10px">
     {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
-    <input type="hidden" name="similar_ids" value="{_e(','.join(str(item) for item in similar_ids))}">
-    <label class="posting-label" for="posting-input">Full job posting</label>
-    <textarea id="posting-input" name="posting" placeholder="Paste the full job description here">{_e(posting)}</textarea>
-    <span class="chip{' ok' if has_posting else ''}">{'Pasted ✓' if has_posting else 'Not pasted'}</span>
-    <label class="posting-label" for="letter-structure">Cover letter structure (hint to the model)</label>
-    <select id="letter-structure" name="letter_structure">
-      <option value="body_only">Body only — just the core paragraph(s)</option>
-      <option value="body_closing">Body + closing (thank you)</option>
-      <option value="email_opening_body_closing" selected>Opening + body + closing (standard email)</option>
-      <option value="email_opening_academic_body_closing">Academic opening + body + closing</option>
-      <option value="academic_opening_body_closing">Academic opening + body + closing (formal)</option>
-    </select>
-    {note_status_controls}
-    <div class="posting-action-groups">
-      <section class="posting-action-group">
-        <span class="posting-group-label">Application documents</span>
-        <div class="posting-action-buttons">
-          <fieldset class="gen-select">
-            <legend>Generate</legend>
-            <label class="gen-checkbox">
-              <input type="checkbox" name="gen_email_letter" checked> Email cover letter
-            </label>
-            <label class="gen-checkbox">
-              <input type="checkbox" name="gen_pdf_letter" checked> PDF cover letter
-            </label>
-            <label class="gen-checkbox">
-              <input type="checkbox" name="gen_cv" checked> CV
-            </label>
-          </fieldset>
-          <button class="primary" id="act-tailor" name="action" value="tailor" formtarget="_blank">Tailor selected</button>
-          <button name="action" value="check_tailored" formtarget="_blank" title="Read-only check for tailored files that already exist for this job.">Check tailored files (read-only)</button>
-        </div>
-      </section>
-      <section class="posting-action-group">
-        <span class="posting-group-label">Job notes and status</span>
-        <div class="posting-action-buttons">
-          <button id="act-j" name="action" value="note" formtarget="_blank">Create/update job note (j)</button>
-          <button name="action" value="note_applied" formtarget="_blank">Mark applied + include cover letter</button>
-          <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>
-        </div>
-      </section>
-      <section class="posting-action-group research-group">
-        <span class="posting-group-label">Research</span>
-        <div class="posting-action-buttons">
-          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>
-        </div>
-      </section>
-    </div>
+    <input type="hidden" name="action" value="add_position">
+    <button class="accent" type="submit">Add another position</button>
+    <span class="sub">Adds a second position under this same job post.</span>
   </form>
   <div class="posting-action-groups">
       <section class="posting-action-group">
@@ -2604,6 +2988,7 @@ def render_review(
             <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
             {'<input type="hidden" name="filter_include_tailored" value="1">' if include_tailored else ''}
             <input type="hidden" name="action" value="apply_identify">
+            <input type="hidden" name="position" value="1">
             <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
           </form>
           <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
@@ -2614,6 +2999,7 @@ def render_review(
             <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
             {'<input type="hidden" name="filter_include_tailored" value="1">' if include_tailored else ''}
             <input type="hidden" name="action" value="apply_this_job">
+            <input type="hidden" name="position" value="1">
             <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
           </form>
         </div>
@@ -2627,7 +3013,6 @@ def render_review(
   </div>
 </div>
 
-{artifacts}
 {upcoming_html}
 </section>{sidebar}{pagination}</div>
 """
@@ -2670,6 +3055,7 @@ def render_in_person(
     )
     back_to_active = _review_query(token, view="active")
     cards: list[str] = []
+    state = pipeline.load_state()
     for row in rows:
         row_id = _value(row, "id")
         entry = pipeline.entry_for(pipeline.state_key(row))
@@ -2681,7 +3067,8 @@ def render_in_person(
         )
         link = _link(row)
         job_page = f"/job/{_e(row_id)}?t={quote(token)}"
-        artifacts = _existing_artifacts(entry)
+        records = _position_records(row)
+        artifacts = _all_position_artifacts(records)
         if artifacts:
             items = _artifact_action_items(
                 artifacts,
@@ -2691,6 +3078,7 @@ def render_in_person(
                 filters=(
                     '<input type="hidden" name="return_view" value="in_person">'
                     '<input type="hidden" name="view" value="in_person">'
+                    '<input type="hidden" name="position" value="1">'
                 ),
             )
             artifact_block = (
@@ -2702,18 +3090,21 @@ def render_in_person(
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
+                '<input type="hidden" name="position" value="1">'
                 '<button class="danger" type="submit">Clean this job\'s files</button>'
                 '</form>'
                 f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">'
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
+                '<input type="hidden" name="position" value="1">'
                 '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
                 '</form>'
                 f'<form method="post" action="/job/{_e(row_id)}/action">'
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
+                '<input type="hidden" name="position" value="1">'
                 '<input type="hidden" name="action" value="combine_print">'
                 '<button class="primary" type="submit">Combine all for printing (PDF)</button>'
                 '</form>'
@@ -2901,6 +3292,7 @@ def render_ready_to_apply(
     )
     back_to_active = _review_query(token, view="active")
     cards: list[str] = []
+    state = pipeline.load_state()
     for row in rows:
         row_id = _value(row, "id")
         entry = pipeline.entry_for(pipeline.state_key(row))
@@ -2912,7 +3304,8 @@ def render_ready_to_apply(
         )
         link = _link(row)
         job_page = f"/job/{_e(row_id)}?t={quote(token)}"
-        artifacts = _existing_artifacts(entry)
+        records = _position_records(row)
+        artifacts = _all_position_artifacts(records)
         if artifacts:
             items = _artifact_action_items(
                 artifacts,
@@ -2922,6 +3315,7 @@ def render_ready_to_apply(
                 filters=(
                     '<input type="hidden" name="return_view" value="ready_to_apply">'
                     '<input type="hidden" name="view" value="ready_to_apply">'
+                    '<input type="hidden" name="position" value="1">'
                 ),
             )
             artifact_block = (
@@ -3757,6 +4151,7 @@ class _Run:
         self.id = secrets.token_urlsafe(8)
         self.kind = kind
         self.row_id = row_id
+        self.position = 1
         self.view = "active"
         self.query = ""
         self.channel = ""
@@ -3819,6 +4214,7 @@ class _Run:
                 "id": self.id,
                 "kind": self.kind,
                 "row_id": self.row_id,
+                "position": self.position,
                 "view": self.view,
                 "query": self.query,
                 "channel": self.channel,
@@ -3929,12 +4325,13 @@ def _run_agent(
     gen_email_letter: bool = True,
     gen_pdf_letter: bool = True,
     gen_cv: bool = True,
+    position: int = 1,
 ) -> None:
     lock = TAILOR_LOCK if action in {"tailor", "letter"} else NOTE_LOCK
     with lock:
         _run_agent_locked(
             config, run, row, body, action, status, applied_date, similar_ids,
-            gen_email_letter, gen_pdf_letter, gen_cv,
+            gen_email_letter, gen_pdf_letter, gen_cv, position,
         )
 
 
@@ -4006,7 +4403,7 @@ def _run_tailored_check(
         run.tailored_check = True
         run.add("Read-only check for already tailored files; no model or writes.")
         try:
-            key = pipeline.state_key(row) if row is not None else ""
+            key = _run_state_key(run, row)
             entry = pipeline.entry_for(key) if key else {}
             files, role, organization = pipeline.find_tailored_files(
                 posting, entry.get("artifacts") or []
@@ -4161,18 +4558,27 @@ def _run_agent_locked(
     gen_email_letter: bool = True,
     gen_pdf_letter: bool = True,
     gen_cv: bool = True,
+    position: int = 1,
 ) -> None:
     previous_sink: Any = None
     bound = False
+    key: str | None = None
     try:
         previous_sink = _bind_run_output(run)
         bound = True
+        run.position = max(1, int(position or 1))
         title = _value(row, "chat_title") if row is not None else "pasted post"
         msg_id = _value(row, "message_id") if row is not None else "-"
         pipeline.safe_print("─" * 60)
-        pipeline.safe_print(f"▶ {action} · {title} #{msg_id}")
-        key = pipeline.state_key(row) if row is not None else None
+        pipeline.safe_print(f"▶ {action} · {title} #{msg_id} · position {run.position}")
+        key = _run_state_key(run, row) or None
         entry = pipeline.entry_for(key) if key else {}
+        multi_position = False
+        if row is not None:
+            try:
+                multi_position = len(pipeline.position_entries(pipeline.state_key(row))) > 1
+            except Exception:  # noqa: BLE001
+                multi_position = False
         path, error = _resolve_posting(row, entry, body)
         if path is None:
             run.error = error
@@ -4236,11 +4642,24 @@ def _run_agent_locked(
                     pipeline.safe_print(f"[!!] Could not file tailored outputs: {archive_error}")
             if outcome.ok and key:
                 if archive_error:
-                    # Preserve the old behaviour on filing errors without
-                    # claiming the job is tailored from unfiled files.
-                    pipeline.record(key, artifacts=outcome.changed)
+                    pipeline.record(
+                        key, artifacts=outcome.changed, failed=True,
+                        incomplete=True, error=archive_error,
+                    )
                 else:
-                    pipeline.record(key, artifacts=outcome.changed, tailored=True)
+                    pipeline.record(
+                        key, artifacts=outcome.changed, tailored=True,
+                        failed=False, incomplete=False, error="",
+                    )
+            elif key and not outcome.ok:
+                step_limit = _step_limit_outcome(outcome)
+                pipeline.record(
+                    key,
+                    tailored=False,
+                    failed=True,
+                    incomplete=step_limit or bool(outcome.changed),
+                    error=outcome.summary(),
+                )
         else:
             applied = action == "note_applied"
             cover_letter_file = ""
@@ -4266,15 +4685,25 @@ def _run_agent_locked(
                 notes = [
                     item for item in outcome.changed if item.startswith(NOTES_PREFIX)
                 ]
-                pipeline.record(
-                    key,
-                    note=notes[0] if notes else str(entry.get("note") or ""),
-                    applied=status == "applied",
-                    status=status,
-                    applied_date=applied_date,
-                    note_at=pipeline.now_iso(),
+                note_fields: dict[str, Any] = {
+                    "note": notes[0] if notes else str(entry.get("note") or ""),
+                    "applied": status == "applied",
+                    "status": status,
+                    "applied_date": applied_date,
+                    "note_at": pipeline.now_iso(),
+                }
+                if multi_position and status == "applied":
+                    note_fields["archived"] = True
+                    note_fields["archived_at"] = pipeline.now_iso()
+                pipeline.record(key, **note_fields)
+            should_archive_row = True
+            if note_success and status == "applied" and row is not None and multi_position:
+                records = _position_records(row)
+                should_archive_row = all(
+                    bool(item.get("archived")) or bool(item.get("applied"))
+                    for _number, _item_key, item in records
                 )
-            if note_success and status == "applied" and row is not None:
+            if note_success and status == "applied" and row is not None and should_archive_row:
                 group_ids: list[int] = []
                 for item in similar_ids or []:
                     try:
@@ -4311,7 +4740,12 @@ def _run_agent_locked(
                 else f"{outcome.agent}: no note was created or updated in {outcome.seconds:.0f}s"
             )
         if operation_ok and status == "applied" and is_note_action and row is not None:
-            if archived_count > 1:
+            if multi_position and not should_archive_row:
+                run.summary += (
+                    f" · position {run.position} archived; other positions remain "
+                    "in Ready to apply"
+                )
+            elif archived_count > 1:
                 run.summary += (
                     f" · moved {archived_count} jobs (the applied post and its "
                     "similar posts) to Archive; removed from the active list"
@@ -4336,6 +4770,10 @@ def _run_agent_locked(
         run.error = str(exc)
         run.status = "failed"
         run.summary = f"failed: {exc}"
+        if key and action in {"tailor", "letter"}:
+            pipeline.record(
+                key, tailored=False, failed=True, incomplete=True, error=str(exc)
+            )
     finally:
         if bound:
             console_module.reset_sink(previous_sink)
@@ -4617,6 +5055,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         action: str, status: str = "", applied_date: str = "",
         letter_structure: str = "", similar_ids: list[int] | None = None,
         gen_email_letter: bool = True, gen_pdf_letter: bool = True, gen_cv: bool = True,
+        position: int = 1,
     ) -> None:
         # Tailor/letter runs use cloud models; note runs use local models.
         # They live in separate queues so a long tailoring job never blocks a
@@ -4625,6 +5064,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             run.queue_type = "tailor"
         else:
             run.queue_type = "note"
+        run.position = max(1, int(position or 1))
         run.task = {
             "row": dict(row) if row is not None else None,
             "posting": posting,
@@ -4636,6 +5076,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "gen_email_letter": gen_email_letter,
             "gen_pdf_letter": gen_pdf_letter,
             "gen_cv": gen_cv,
+            "position": run.position,
             "queue_type": run.queue_type,
         }
         run.action = action
@@ -4652,10 +5093,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
         action: str, status: str = "", applied_date: str = "",
         letter_structure: str = "", similar_ids: list[int] | None = None,
         gen_email_letter: bool = True, gen_pdf_letter: bool = True, gen_cv: bool = True,
+        position: int = 1,
     ) -> None:
         self._prepare_agent_run(
             run, row, posting, action, status, applied_date, letter_structure,
-            similar_ids, gen_email_letter, gen_pdf_letter, gen_cv,
+            similar_ids, gen_email_letter, gen_pdf_letter, gen_cv, position,
         )
         with self.server.runs_lock:
             self.server.runs[run.id] = run
@@ -4739,6 +5181,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             gen_email_letter=bool(run.gen_email_letter),
             gen_pdf_letter=bool(run.gen_pdf_letter),
             gen_cv=bool(run.gen_cv),
+            position=_run_position(run),
         )
         self._json(200, {"ok": True, "status": "queued", "run_id": run_id, "action": run.action})
 
@@ -4762,7 +5205,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 return
 
         row = self._row(str(run.row_id)) if run.row_id is not None else None
-        key = pipeline.state_key(row) if row is not None else ""
+        key = _run_state_key(run, row)
         entry = pipeline.entry_for(key) if key else {}
         existing = list(run.tailored_files or [])
 
@@ -5144,9 +5587,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         # The tab counts only jobs whose tailored artifacts still exist on disk.
         state = pipeline.load_state()
         ready_to_apply_count = sum(
-            1
-            for item in candidate_rows
-            if _existing_artifacts(state.get(pipeline.state_key(item), {}))
+            1 for item in candidate_rows if _row_has_ready_position(item, state=state)
         )
         row, index = (None, 0) if paused else self._pick(rows, wanted_id)
         entry: Mapping[str, Any] = {}
@@ -5956,6 +6397,44 @@ class ReviewHandler(BaseHTTPRequestHandler):
             destination = _in_person_query(token)
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
+        if action == "add_position":
+            position = _position_from_form(form)
+            key = pipeline.state_key(row)
+            _child_key, number = pipeline.add_position(key)
+            destination = _review_query(
+                token, view=view, query=query, channel=channel,
+                deadline=deadline, include_tailored=include_tailored,
+                row_id=current_id,
+            )
+            msg = f"Added position {number} to this post."
+            self._json(
+                200, {"ok": True, "msg": msg,
+                      "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action in {"archive_position", "restore_position"}:
+            position = _position_from_form(form)
+            item_key = _position_state_key(row, position)
+            entry = pipeline.entry_for(item_key)
+            now = pipeline.now_iso()
+            if action == "archive_position":
+                pipeline.record(item_key, archived=True, archived_at=now)
+                msg = f"Position {position} archived."
+            else:
+                pipeline.record(item_key, archived=False, archived_at="")
+                msg = f"Position {position} restored."
+            if form.get("return_view") == "in_person":
+                destination = _in_person_query(token)
+            elif form.get("return_view") == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            else:
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=current_id,
+                )
+            self._json(200, {"ok": True, "msg": msg,
+                             "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
         if action == "combine_print":
             # In-person page: prepare Desktop/tailored copies and combine
             # cover letter + CV (+ credentials) into one print-ready PDF named
@@ -6486,6 +6965,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         gen_email_letter = form.get("gen_email_letter") == "on"
         gen_pdf_letter = form.get("gen_pdf_letter") == "on"
         gen_cv = form.get("gen_cv") == "on"
+        position = _position_from_form(form)
         if action == "letter":
             # The legacy "letter" action is cover-letter only by definition.
             gen_cv = False
@@ -6533,7 +7013,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     gen_email_letter=gen_email_letter,
                     gen_pdf_letter=gen_pdf_letter,
                     gen_cv=gen_cv,
+                    position=position,
                 )
+                run.position = position
                 run.status = "confirm"
                 run.tailored_files = existing
                 run.tailored_role = role
@@ -6568,6 +7050,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             gen_email_letter=gen_email_letter,
             gen_pdf_letter=gen_pdf_letter,
             gen_cv=gen_cv,
+            position=position,
         )
 
     def _start_paste(self, form: Mapping[str, str], token: str) -> None:
@@ -6648,8 +7131,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
         gen_email_letter: bool = True,
         gen_pdf_letter: bool = True,
         gen_cv: bool = True,
+        position: int = 1,
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
+        run.position = max(1, int(position or 1))
         run.view = view if view in {"archive", "focus", "similar"} else "active"
         run.query = query
         run.channel = channel
@@ -6657,7 +7142,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         run.include_tailored = include_tailored
         self._queue_agent_run(
             run, row, posting, action, status, applied_date, letter_structure,
-            similar_ids, gen_email_letter, gen_pdf_letter, gen_cv,
+            similar_ids, gen_email_letter, gen_pdf_letter, gen_cv, run.position,
         )
         self._json(200, {"ok": True, "status": "queued", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
 
