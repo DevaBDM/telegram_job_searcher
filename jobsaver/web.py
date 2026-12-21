@@ -6984,9 +6984,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
 
         if action in {"tailor", "letter"} and not form.get("tailor_choice"):
             # Before invoking the model, check for tailored files that already
-            # exist for this job.  If there are any, ask whether to replace
-            # them, create numbered copies, or cancel and mark the job tailored.
-            key = pipeline.state_key(row)
+            # exist for this position.  Position 1 uses the parent key; every
+            # later position has its own key so one position's files never
+            # block another position's tailoring.
+            key = _position_state_key(row, position)
             entry = pipeline.entry_for(key)
             posting_text = posting.strip() or _recorded_posting_text(entry)
             existing, role, organization = pipeline.find_tailored_files(

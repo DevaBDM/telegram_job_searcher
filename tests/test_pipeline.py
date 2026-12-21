@@ -3534,6 +3534,84 @@ class MultiPositionRunTests(TempWork):
         self.assertTrue(entry.get("incomplete"))
         self.assertEqual(run.status, "failed")
 
+    class _FakeHandler:
+        _prepare_agent_run = web.ReviewHandler._prepare_agent_run
+        _queue_agent_run = web.ReviewHandler._queue_agent_run
+        _launch = web.ReviewHandler._launch
+
+        def __init__(self, row):
+            self.row = row
+            self.server = SimpleNamespace(
+                runs={}, runs_lock=threading.Lock(),
+                last_postings={}, tailor_queue=[], note_queue=[],
+                active_tailor_run=None, active_note_run=None,
+            )
+            self.code = None
+            self.payload = None
+
+        def _row(self, row_id):
+            return self.row if str(row_id) == str(self.row["id"]) else None
+
+        def _store(self):
+            return None
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+        def _error_page(self, code, message, token):
+            self.code, self.message = code, message
+
+    def test_position2_tailor_not_blocked_by_position1_files(self):
+        # Position 1 already has tailored files.  Tailoring position 2 must not
+        # be blocked by position 1's files: each position has its own key.
+        row = {"id": 42, "chat_id": -1001, "message_id": 7,
+               "chat_title": "Alpha Jobs", "link": "https://t.me/alpha/7"}
+        key = pipeline.state_key(row)
+        pipeline.record(
+            key, artifacts=["a/Backend Engineer — Acme PLC.pdf"], tailored=True
+        )
+        fake = self._FakeHandler(row)
+        form = {
+            "action": "tailor", "posting": "a posting", "view": "active",
+            "gen_cv": "on", "position": "2",
+        }
+        with patch.object(web, "_start_queued_agent") as start:
+            web.ReviewHandler._start_run(fake, "/job/42/run", form, "tok")
+        self.assertEqual(fake.code, 200)
+        # Position 2 has no files of its own, so it must NOT surface the
+        # replace/numbered/cancel confirmation.
+        self.assertNotEqual(fake.payload["status"], "confirm")
+        run = fake.server.runs[fake.payload["run_id"]]
+        self.assertEqual(run.position, 2)
+        self.assertIn(run.status, {"queued", "running"})
+
+    def test_position2_tailor_triggers_confirm_when_position2_has_files(self):
+        # Position 2 itself has tailored files, so tailoring position 2 must
+        # surface the replace/numbered/cancel confirmation for position 2 only.
+        row = {"id": 42, "chat_id": -1001, "message_id": 7,
+               "chat_title": "Alpha Jobs", "link": "https://t.me/alpha/7"}
+        key = pipeline.state_key(row)
+        child_key = pipeline.position_state_key(key, 2)
+        pipeline.record(
+            child_key, artifacts=["a/Backend Engineer — Acme PLC.pdf"], tailored=True
+        )
+        fake = self._FakeHandler(row)
+        form = {
+            "action": "tailor", "posting": "a posting", "view": "active",
+            "gen_cv": "on", "position": "2",
+        }
+        with patch.object(
+            pipeline, "find_tailored_files",
+            return_value=(["a/Backend Engineer — Acme PLC.pdf"], "Backend Engineer", "Acme PLC"),
+        ):
+            web.ReviewHandler._start_run(fake, "/job/42/run", form, "tok")
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(fake.payload["status"], "confirm")
+        run = fake.server.runs[fake.payload["run_id"]]
+        self.assertEqual(run.position, 2)
+        self.assertEqual(run.status, "confirm")
+        self.assertEqual(run.tailored_files, ["a/Backend Engineer — Acme PLC.pdf"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
