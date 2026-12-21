@@ -561,7 +561,7 @@ SCRIPT = r"""
   // falls back to a full page reload just because it is not the root page.
   var appPage = function (pathname) {
     if (pathname === "/") return true;
-    return ["/job/", "/in-person", "/ready-to-apply", "/analysis", "/run/", "/tailor-models"].some(function (prefix) {
+    return ["/job/", "/in-person", "/ready-to-apply", "/runs", "/analysis", "/run/", "/tailor-models"].some(function (prefix) {
       return pathname === prefix || pathname.indexOf(prefix) === 0;
     });
   };
@@ -1013,8 +1013,9 @@ def _badges(entry: Mapping[str, Any]) -> str:
     return "".join(chips)
 
 
-def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0, ready_to_apply_count: int = 0) -> bytes:
+def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0, ready_to_apply_count: int = 0, active_runs_count: int = 0) -> bytes:
     in_person_label = "In person" + (f" ({in_person_count})" if in_person_count else "")
+    runs_label = "Active runs" + (f" ({active_runs_count})" if active_runs_count else "")
     tailor_status = tailor_models.status_payload()
     tailor_label = tailor_models.status_summary(tailor_status)
     tailor_class = tailor_models.status_class(tailor_status)
@@ -1029,6 +1030,7 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
   <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
   <a class="btn" href="{_e(_in_person_query(token))}">{_e(in_person_label)}</a>
   <a class="btn" href="{_e(_ready_to_apply_query(token))}">{_e("Ready to apply" + (f" ({ready_to_apply_count})" if ready_to_apply_count else ""))}</a>
+  <a class="btn" href="/runs?{urlencode({'t': token})}">{_e(runs_label)}</a>
   <a class="btn" href="{_e(tailor_href)}">Tailor models</a>
   <a class="chip {_e(tailor_class)}" id="tailor-status" href="{_e(tailor_href)}"
      title="Online model, API keys and the last routing decision">{_e(tailor_label)}</a>
@@ -2390,6 +2392,7 @@ def render_review(
     similar_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    active_runs_count: int = 0,
     page: int = 1,
     page_size: int = 500,
     total_pages: int = 1,
@@ -2538,7 +2541,8 @@ def render_review(
             f'<div class="empty"><p>{_e(note)}</p>'
             f'<p>{undo_control}<a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
         )
-        return _layout("JobSaver review", body, token=token, counts=counts)
+        return _layout("JobSaver review", body, token=token, counts=counts,
+                       active_runs_count=active_runs_count)
 
     if row is None:
         empty = (
@@ -2556,7 +2560,8 @@ def render_review(
             f'<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>{search}{overdue_cleanup}'
             f'<div class="empty">{empty}{undo_control}</div>'
         )
-        return _layout("JobSaver review", body, token=token, counts=counts)
+        return _layout("JobSaver review", body, token=token, counts=counts,
+                       active_runs_count=active_runs_count)
 
     notice = ""
     if error:
@@ -3024,6 +3029,7 @@ def render_review(
         auto_open=auto_open and bool(deep or link),
         in_person_count=in_person_count,
         ready_to_apply_count=ready_to_apply_count,
+        active_runs_count=active_runs_count,
     )
 
 
@@ -3038,6 +3044,7 @@ def render_in_person(
     focus_count: int = 0,
     focus_due_count: int = 0,
     in_person_count: int = 0,
+    active_runs_count: int = 0,
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
     tabs = _view_tabs(
@@ -3258,6 +3265,7 @@ def render_in_person(
         token=token,
         counts=counts,
         in_person_count=in_person_count,
+        active_runs_count=active_runs_count,
     )
 
 
@@ -3273,6 +3281,7 @@ def render_ready_to_apply(
     focus_due_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    active_runs_count: int = 0,
     apply_error: str = "",
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
@@ -3523,6 +3532,7 @@ def render_ready_to_apply(
         counts=counts,
         in_person_count=in_person_count,
         ready_to_apply_count=ready_to_apply_count,
+        active_runs_count=active_runs_count,
     )
 
 
@@ -4035,6 +4045,52 @@ def render_run(
 <div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
 """
     return _layout("Agent run · JobSaver", body, token=token)
+
+
+def render_runs(token: str, runs: list[_Run]) -> bytes:
+    """List all active (running / queued) agent runs with links to reopen
+    each run page and buttons to cancel them."""
+    if not runs:
+        body = f"""
+<p class="muted">No tailoring or note runs are currently running or queued.</p>
+<p><a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+"""
+    else:
+        rows = ""
+        for run in runs:
+            status = run.status
+            kind = run.kind
+            position = run.position
+            kind_label = f"{kind}" + (f" · position {position}" if position > 1 else "")
+            if status == "running":
+                chip = '<span class="chip warn">running</span>'
+            else:
+                chip = '<span class="chip">queued</span>'
+            href = f"/run/{run.id}?t={quote(token)}"
+            rows += f'''
+<tr>
+  <td style="width:140px"><code>{_e(run.id[:8])}</code></td>
+  <td>{_e(kind_label)}</td>
+  <td>{chip}</td>
+  <td style="text-align:right"><a class="btn" href="{_e(href)}">Open</a>
+  <form method="post" action="/run/{_e(run.id)}/cancel" style="display:inline">
+    {_token_input(token)}
+    <button class="danger" type="submit" style="padding:2px 8px;font-size:11px">Cancel</button>
+  </form></td>
+</tr>'''
+        body = f"""
+<table class="queue">
+  <thead><tr>
+    <th>Run id</th><th>Task</th><th>Status</th><th>Action</th>
+  </tr></thead>
+  <tbody>{rows}</tbody>
+</table>
+<p class="sub">Open a run to watch its progress in real time. Cancelling a
+queued run removes it from the queue; cancelling a running run stops the
+agent as soon as it can. Files already created are kept.</p>
+<p><a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+"""
+    return _layout("Active runs · JobSaver", body, token=token)
 
 
 def render_message(title: str, text: str, *, token: str, status: str = "ok") -> bytes:
@@ -4986,6 +5042,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._in_person(params, token)
             elif method == "GET" and path == "/ready-to-apply":
                 self._ready_to_apply(params, token)
+            elif method == "GET" and path == "/runs":
+                self._runs(params, token)
             elif method == "GET" and path == "/tailor-models":
                 self._tailor_models(params, token)
             elif method == "POST" and path == "/tailor-models/action":
@@ -5584,6 +5642,12 @@ class ReviewHandler(BaseHTTPRequestHandler):
             in_person_count = store.count_in_person()
             # Candidates for the ready-to-apply tab: active, non-in-person jobs.
             candidate_rows = list(store.review_jobs(archived=False))
+        # Count active (running / queued) agent runs so the header can show them.
+        with self.server.runs_lock:
+            active_runs_count = sum(
+                1 for run in self.server.runs.values()
+                if run.status in {"running", "queued"}
+            )
         # The tab counts only jobs whose tailored artifacts still exist on disk.
         state = pipeline.load_state()
         ready_to_apply_count = sum(
@@ -5639,6 +5703,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             similar_count=similar_count,
             in_person_count=in_person_count,
             ready_to_apply_count=ready_to_apply_count,
+            active_runs_count=active_runs_count,
             page=page,
             page_size=page_size,
             total_pages=max(1, (total_trashed + max(page_size, 1) - 1) // max(page_size, 1)) if view == "trash" else 1,
@@ -5757,6 +5822,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count = store.count_focus()
             focus_due_count = store.count_focus_due(today)
             in_person_count = store.count_in_person()
+        with self.server.runs_lock:
+            active_runs_count = sum(
+                1 for run in self.server.runs.values()
+                if run.status in {"running", "queued"}
+            )
         body = render_in_person(
             token=token,
             rows=rows,
@@ -5767,6 +5837,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count=focus_count,
             focus_due_count=focus_due_count,
             in_person_count=in_person_count,
+            active_runs_count=active_runs_count,
         )
         self._send(200, body)
 
@@ -5783,6 +5854,11 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_due_count = store.count_focus_due(today)
             in_person_count = store.count_in_person()
             ready_to_apply_count = len(rows)
+        with self.server.runs_lock:
+            active_runs_count = sum(
+                1 for run in self.server.runs.values()
+                if run.status in {"running", "queued"}
+            )
         body = render_ready_to_apply(
             token=token,
             rows=rows,
@@ -5794,8 +5870,22 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_due_count=focus_due_count,
             in_person_count=in_person_count,
             ready_to_apply_count=ready_to_apply_count,
+            active_runs_count=active_runs_count,
             apply_error=params.get("apply_error", ""),
         )
+        self._send(200, body)
+
+    def _runs(self, params: Mapping[str, str], token: str) -> None:
+        """List all active (running / queued) agent runs so a reader who
+        closed a run tab can reopen it or cancel it."""
+        with self.server.runs_lock:
+            active = [
+                run for run in self.server.runs.values()
+                if run.status in {"running", "queued"}
+            ]
+            active.sort(key=lambda r: r.started, reverse=True)
+
+        body = render_runs(token=token, runs=active)
         self._send(200, body)
 
     def _tailor_models(

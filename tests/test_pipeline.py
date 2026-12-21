@@ -2061,7 +2061,9 @@ class ObsidianOpenTests(TempWork):
                 self.code = None
                 self.body = None
                 self.server = SimpleNamespace(
-                    config=SimpleNamespace(scan=SimpleNamespace(tz=timezone.utc))
+                    config=SimpleNamespace(scan=SimpleNamespace(tz=timezone.utc)),
+                    runs={},
+                    runs_lock=threading.Lock(),
                 )
             def _store(self):
                 return FakeStore()
@@ -3611,6 +3613,57 @@ class MultiPositionRunTests(TempWork):
         self.assertEqual(run.position, 2)
         self.assertEqual(run.status, "confirm")
         self.assertEqual(run.tailored_files, ["a/Backend Engineer — Acme PLC.pdf"])
+
+
+class ActiveRunsPageTests(unittest.TestCase):
+    """The /runs page lists running/queued runs with cancel buttons."""
+
+    def test_runs_page_shows_no_active_runs(self):
+        body = web.render_runs(token="tok", runs=[])
+        self.assertIn("No tailoring or note runs", body.decode())
+        self.assertIn("Back to the review", body.decode())
+
+    def test_runs_page_lists_running_and_queued_runs(self):
+        running = web._Run("tailor", 42)
+        running.status = "running"
+        running.position = 1
+        running.kind = "tailor"
+
+        queued = web._Run("note", 43)
+        queued.status = "queued"
+        queued.position = 2
+        queued.kind = "note"
+
+        body = web.render_runs(token="tok", runs=[running, queued])
+        html = body.decode()
+        self.assertIn(">tailor</td>", html)  # position 1 shows no suffix
+        self.assertIn("note · position 2", html)
+        self.assertIn("running", html)
+        self.assertIn("queued", html)
+        self.assertIn("/run/", html)  # links to reopen run pages
+        self.assertIn("/cancel", html)  # cancel buttons
+
+    def test_runs_route_lists_active_runs(self):
+        running = web._Run("tailor", 42)
+        running.status = "running"
+        running.position = 1
+        running.kind = "tailor"
+
+        class FakeHandler:
+            def __init__(self):
+                self.code = None
+                self.body = None
+                self.server = SimpleNamespace(
+                    runs={"r1": running},
+                    runs_lock=threading.Lock(),
+                )
+            def _send(self, code, body):
+                self.code, self.body = code, body
+
+        fake = FakeHandler()
+        web.ReviewHandler._runs(fake, {}, "tok")
+        self.assertEqual(fake.code, 200)
+        self.assertIn("running", fake.body.decode())
 
 
 if __name__ == "__main__":
