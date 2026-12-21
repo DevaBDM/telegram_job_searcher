@@ -1044,6 +1044,12 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
     {_token_input(token)}
     <button class="primary" type="submit">Fetch new jobs</button>
   </form>
+  <form method="post" action="/open-by-link" style="margin-left:0">
+    {_token_input(token)}
+    <input type="text" name="link" placeholder="Paste a Telegram link (t.me/...)"
+           style="width:260px;padding:4px 8px;margin-right:6px;border:1px solid #39414b;background:#1b1e23;color:#e6e8ea;border-radius:4px">
+    <button class="primary" type="submit" style="padding:4px 12px">Open by link</button>
+  </form>
 </header>
 <main>{body}</main>
 <script>{SCRIPT}</script>
@@ -5177,6 +5183,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self._start_paste(form, token)
             elif method == "POST" and path == "/fetch":
                 self._start_fetch(token)
+            elif method == "POST" and path == "/open-by-link":
+                self._open_by_link(form, token)
             elif method == "GET" and path.startswith("/run/"):
                 self._show_run(path, token)
             elif method == "POST" and path.startswith("/run/") and path.endswith("/open"):
@@ -7301,6 +7309,69 @@ class ReviewHandler(BaseHTTPRequestHandler):
             name="jobsaver-fetch",
         ).start()
         self._json(200, {"ok": True, "status": "running", "run_id": run.id, "redirect": f"/run/{quote(run.id)}?t={quote(token)}"})
+
+    def _open_by_link(self, form: Mapping[str, str], token: str) -> None:
+        """Open a job by pasting its Telegram link.
+
+        Looks the link up across all saved states (active, archived, trashed)
+        and redirects to the job card in the tab where it currently lives.  If
+        the post is not saved at all (ignored / unmatched), checks the scan
+        audit and offers to promote it to active review.
+        """
+        link = (form.get("link") or "").strip()
+        if not link:
+            self._json(400, {"ok": False, "error": "Paste a Telegram link first."})
+            return
+
+        # 1. Look up the post among all saved jobs (active, archived, trashed).
+        with self._store() as store:
+            saved = store.find_saved_by_link(link)
+            if saved is not None:
+                chat_id = int(saved["chat_id"])
+                message_id = int(saved["message_id"])
+                row_id = int(saved["id"])
+                # Determine which tab the job currently lives in.
+                deleted_at = saved["deleted_at"]
+                archived_at = saved["archived_at"]
+                if deleted_at:
+                    view = "trash"
+                elif archived_at:
+                    view = "archive"
+                else:
+                    view = "active"
+                msg = f"Opened post {chat_id}/{message_id} in the {view} tab."
+                destination = _review_query(
+                    token, view=view, row_id=row_id, open_next=True,
+                ) + "&" + urlencode({"msg": msg})
+                self._json(200, {"ok": True, "msg": msg, "redirect": destination})
+                return
+
+        # 2. Not saved: check the scan audit (ignored / unmatched / excluded posts).
+        with self._store() as store:
+            audit = store.find_scan_audit_by_link(link)
+            if audit is None:
+                self._json(
+                    404,
+                    {"ok": False, "error": "No saved or audited post found with that Telegram link."},
+                )
+                return
+            # Promote it to active review so the user can open it there.
+            saved_id = store.promote_scan_audit(
+                int(audit["id"]), self.server.config.filters.exclude_symbol
+            )
+            if saved_id is None:
+                self._json(
+                    400,
+                    {"ok": False, "error": "That post is already active or could not be added."},
+                )
+                return
+            msg = (
+                "Post was not saved; added it to the active review list and opened it."
+            )
+            destination = _review_query(
+                token, view="active", row_id=saved_id, open_next=True,
+            ) + "&" + urlencode({"msg": msg})
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination})
 
     def _launch(
         self,

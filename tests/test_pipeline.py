@@ -3807,5 +3807,136 @@ class MultiPositionPreservationTests(TempWork):
         self.assertNotEqual(fake.payload["status"], "confirm")
 
 
+class OpenByLinkTests(TempWork):
+    """Pasting a Telegram link opens the job in the tab where it lives,
+    or promotes an ignored/unmatched audited post to active review."""
+
+    class FakeStore:
+        def __init__(self, saved_rows=None, audit_rows=None):
+            self._saved = saved_rows or []
+            self._audit = audit_rows or []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def find_saved_by_link(self, link):
+            for row in self._saved:
+                if row.get("link") == link:
+                    return row
+            return None
+
+        def find_scan_audit_by_link(self, link):
+            for row in self._audit:
+                if row.get("link") == link:
+                    return row
+            return None
+
+        def promote_scan_audit(self, audit_id, exclude_symbol="!"):
+            for row in self._audit:
+                if int(row["id"]) == audit_id:
+                    return 999
+            return None
+
+    class FakeHandler:
+        def __init__(self, store):
+            self.code = None
+            self.body = None
+            self.payload = None
+            self.server = SimpleNamespace(
+                config=SimpleNamespace(filters=SimpleNamespace(exclude_symbol="!")),
+                runs={},
+                runs_lock=threading.Lock(),
+            )
+            self._store_instance = store
+
+        def _store(self):
+            return self._store_instance
+
+        def _send(self, code, body):
+            self.code, self.body = code, body
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+    def _make_saved_row(self, row_id, chat_id, message_id, link, view="active",
+                        archived_at=None, deleted_at=None):
+        return {
+            "id": row_id, "chat_id": chat_id, "message_id": message_id,
+            "chat_title": "Alpha", "link": link,
+            "archived_at": archived_at, "deleted_at": deleted_at,
+        }
+
+    def _make_audit_row(self, audit_id, chat_id, message_id, link):
+        return {
+            "id": audit_id, "chat_id": chat_id, "message_id": message_id,
+            "chat_title": "Alpha", "link": link,
+            "matched_rules": "[]", "match_score": 0.5,
+        }
+
+    def test_open_by_link_finds_active_job(self):
+        link = "https://t.me/alpha/7"
+        row = self._make_saved_row(42, -1001, 7, link, view="active")
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[row]))
+        web.ReviewHandler._open_by_link(fake, {"link": link, "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 200)
+        payload = fake.payload
+        self.assertTrue(payload["ok"])
+        self.assertIn("view=active", payload["redirect"])
+        self.assertIn("id=42", payload["redirect"])
+        self.assertIn("Opened post", payload["msg"])
+
+    def test_open_by_link_finds_archived_job(self):
+        link = "https://t.me/alpha/7"
+        row = self._make_saved_row(42, -1001, 7, link, view="archive",
+                                   archived_at="2026-12-20T10:00:00")
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[row]))
+        web.ReviewHandler._open_by_link(fake, {"link": link, "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 200)
+        payload = fake.payload
+        self.assertTrue(payload["ok"])
+        self.assertIn("view=archive", payload["redirect"])
+        self.assertIn("id=42", payload["redirect"])
+
+    def test_open_by_link_finds_trashed_job(self):
+        link = "https://t.me/alpha/7"
+        row = self._make_saved_row(42, -1001, 7, link, view="trash",
+                                   deleted_at="2026-12-20T10:00:00")
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[row]))
+        web.ReviewHandler._open_by_link(fake, {"link": link, "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 200)
+        payload = fake.payload
+        self.assertTrue(payload["ok"])
+        self.assertIn("view=trash", payload["redirect"])
+        self.assertIn("id=42", payload["redirect"])
+
+    def test_open_by_link_promotes_ignored_unmatched_post(self):
+        link = "https://t.me/alpha/99"
+        audit_row = self._make_audit_row(5, -1001, 99, link)
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[], audit_rows=[audit_row]))
+        web.ReviewHandler._open_by_link(fake, {"link": link, "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 200)
+        payload = fake.payload
+        self.assertTrue(payload["ok"])
+        self.assertIn("added it to the active review list", payload["msg"])
+        self.assertIn("view=active", payload["redirect"])
+        self.assertIn("id=999", payload["redirect"])
+
+    def test_open_by_link_not_found(self):
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[], audit_rows=[]))
+        web.ReviewHandler._open_by_link(fake, {"link": "https://t.me/alpha/999", "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 404)
+        self.assertFalse(fake.payload["ok"])
+        self.assertIn("No saved or audited post found", fake.payload["error"])
+
+    def test_open_by_link_empty_link(self):
+        fake = self.FakeHandler(self.FakeStore())
+        web.ReviewHandler._open_by_link(fake, {"link": "", "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 400)
+        self.assertFalse(fake.payload["ok"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

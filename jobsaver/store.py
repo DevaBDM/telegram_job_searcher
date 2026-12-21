@@ -1100,3 +1100,35 @@ class Store:
             "SELECT * FROM saved_messages WHERE chat_id = ? AND message_id = ?",
             (chat_id, message_id),
         ).fetchone()
+
+    def find_saved_by_link(self, link: str) -> Optional[sqlite3.Row]:
+        """Find one saved post by its Telegram link.
+
+        Accepts links with or without ``https://``/``www.``, a trailing slash,
+        or a ``?single``/``#fragment`` suffix.  Matches by exact stored link
+        first, then falls back to matching on ``message_id`` plus channel
+        coordinates (including the ``c/`` private-channel prefix format).
+        """
+        raw = str(link or "").strip()
+        if not raw:
+            return None
+        exact = self._conn.execute(
+            "SELECT * FROM saved_messages WHERE link = ? ORDER BY id DESC LIMIT 1", (raw,)
+        ).fetchone()
+        if exact is not None:
+            return exact
+        channel, message_id = _parse_telegram_link(raw)
+        if message_id is None:
+            return None
+        candidates = self._conn.execute(
+            "SELECT * FROM saved_messages WHERE message_id = ? ORDER BY id DESC",
+            (message_id,),
+        ).fetchall()
+        for row in candidates:
+            stored = _parse_telegram_link(str(row["link"] or ""))
+            if stored == (channel, message_id):
+                return row
+            if channel.startswith("c/") and str(row["chat_id"]).startswith("-100"):
+                if str(row["chat_id"])[4:] == channel[2:]:
+                    return row
+        return None
