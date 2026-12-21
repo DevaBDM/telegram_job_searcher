@@ -355,6 +355,48 @@ class RuleAuditTests(unittest.TestCase):
         self.assertEqual(self.store.count_trashed(), 1)
         self.assertEqual(self.store.scan_audit_counts()["EXCLUDE"], 1)
 
+    def test_excluded_audit_can_be_promoted_without_changing_rules(self):
+        self.assertEqual(self.store.get_scan_audit(1)["decision"], "EXCLUDE")
+        saved_id = self.store.promote_scan_audit(1)
+        self.assertIsNotNone(saved_id)
+        saved = self.store.get_saved(saved_id)
+        self.assertEqual(saved["link"], "https://t.me/test/17")
+        self.assertEqual(saved["rules_hidden"], 0)
+
+    def test_promote_restores_saved_post_hidden_by_rules(self):
+        self.store.promote_scan_audit(1)
+        self.store.reevaluate_scan_audit(PriorityMatcher(["!internship", "python", "remote"]))
+        self.store.promote_scan_audit(1)
+        self.store.reevaluate_scan_audit(PriorityMatcher(["!python", "remote"]))
+        hidden = self.store.find_saved(-1001, 17)
+        self.assertEqual(hidden["rules_hidden"], 1)
+        saved_id = self.store.promote_scan_audit(1)
+        restored = self.store.get_saved(saved_id)
+        self.assertEqual(restored["rules_hidden"], 0)
+        self.assertIn(restored["id"], [row["id"] for row in self.store.review_jobs()])
+
+    def test_find_scan_audit_by_link_accepts_variants(self):
+        for link in (
+            "https://t.me/test/17",
+            "https://t.me/test/17?single",
+            "https://t.me/test/17/",
+            "t.me/test/17",
+        ):
+            with self.subTest(link=link):
+                found = self.store.find_scan_audit_by_link(link)
+                self.assertIsNotNone(found)
+                self.assertEqual(found["id"], 1)
+
+    def test_find_scan_audit_by_link_falls_back_to_private_chat_id(self):
+        self.store.record_scan_audit(
+            chat_id=-1001234567890, chat_title="Private", message_id=77,
+            message_date="2026-11-12T09:00:00+00:00", text="Private post",
+            link=None, decision="UNMATCHED", reason="unmatched", matched_rules=[],
+        )
+        found = self.store.find_scan_audit_by_link("https://t.me/c/1234567890/77")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["chat_id"], -1001234567890)
+
     def test_analysis_page_explains_decisions_and_exposes_rule_editor(self):
         page = web.render_analysis(
             token="test", rows=[dict(self.store.get_scan_audit(1))],
@@ -365,6 +407,22 @@ class RuleAuditTests(unittest.TestCase):
         self.assertIn("excluded by !internship", page)
         self.assertIn("Rules that matched", page)
         self.assertIn("Audit this date range", page)
+        self.assertIn("Add to active review", page)
+        self.assertIn("/analysis/promote-by-link/action", page)
+
+    def test_analysis_page_offers_restore_for_saved_hidden_post(self):
+        row = dict(self.store.get_scan_audit(1))
+        row.update({
+            "_saved_row_id": 5, "_saved_deleted": False, "_saved_archived": False,
+            "_saved_score_hidden": False, "_saved_rules_hidden": True,
+        })
+        page = web.render_analysis(
+            token="test", rows=[row],
+            counts={"INCLUDE": 0, "EXCLUDE": 1, "UNMATCHED": 0},
+            rules=["!python", "remote"],
+        ).decode()
+        self.assertIn("Hidden from active jobs by the current rules", page)
+        self.assertIn("Add to active review", page)
 
 
 class ArchiveTests(unittest.TestCase):

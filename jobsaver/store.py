@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 import json
+import re
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,6 +105,21 @@ def from_db(value: Optional[str]) -> Optional[datetime]:
     except ValueError:
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _parse_telegram_link(link: str) -> tuple[str, Optional[int]]:
+    """Return ``(channel, message_id)`` from a t.me post link."""
+    text = re.sub(r"^https?://", "", str(link or "").strip(), flags=re.I)
+    text = re.sub(r"^(?:www\.)?t\.me/", "", text, flags=re.I)
+    text = text.split("?", 1)[0].split("#", 1)[0].strip("/")
+    parts = [part for part in text.split("/") if part]
+    if not parts:
+        return "", None
+    if parts[0].casefold() == "c" and len(parts) >= 3 and parts[-1].isdigit():
+        return f"c/{parts[1]}", int(parts[-1])
+    if len(parts) >= 2 and parts[-1].isdigit():
+        return parts[0].casefold(), int(parts[-1])
+    return text.casefold(), None
 
 
 class Store:
@@ -883,10 +899,35 @@ class Store:
         return self._conn.execute("SELECT * FROM scan_audit WHERE id = ?", (audit_id,)).fetchone()
 
     def find_scan_audit_by_link(self, link: str) -> Optional[sqlite3.Row]:
-        """Find one audited post by its stored Telegram link."""
-        return self._conn.execute(
-            "SELECT * FROM scan_audit WHERE link = ? ORDER BY id DESC LIMIT 1", (link,)
+        """Find one audited post by its Telegram link.
+
+        Accepts links with or without ``https://``/``www.``, a trailing slash,
+        or a ``?single``/``#fragment`` suffix, and matches posts whose stored
+        link is missing via their ``chat_id``/``message_id`` coordinates.
+        """
+        raw = str(link or "").strip()
+        if not raw:
+            return None
+        exact = self._conn.execute(
+            "SELECT * FROM scan_audit WHERE link = ? ORDER BY id DESC LIMIT 1", (raw,)
         ).fetchone()
+        if exact is not None:
+            return exact
+        channel, message_id = _parse_telegram_link(raw)
+        if message_id is None:
+            return None
+        candidates = self._conn.execute(
+            "SELECT * FROM scan_audit WHERE message_id = ? ORDER BY id DESC",
+            (message_id,),
+        ).fetchall()
+        for row in candidates:
+            stored = _parse_telegram_link(str(row["link"] or ""))
+            if stored == (channel, message_id):
+                return row
+            if channel.startswith("c/") and str(row["chat_id"]).startswith("-100"):
+                if str(row["chat_id"])[4:] == channel[2:]:
+                    return row
+        return None
 
     def reevaluate_scan_audit(self, matcher: Any) -> int:
         """Reclassify all retained texts with the supplied current matcher."""

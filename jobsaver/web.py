@@ -3160,39 +3160,46 @@ def render_analysis(
         link = str(row.get("link") or "")
         match_score = row.get("match_score")
         local_action = ""
-        if result == "INCLUDE" and (not saved_id or saved_deleted or row.get("_saved_archived")):
-            local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
-              {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
-              <button class="primary" type="submit">Add / restore to active review</button></form>'''
-        elif not saved_id and result != "INCLUDE":
-            # Excluded or unmatched posts that are not yet saved can also be
-            # rescued into the active review list without changing any rule.
-            local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
-              {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
-              <button class="primary" type="submit">Add to active review</button></form>'''
-        elif saved_id and not saved_deleted:
-            local_action = (
-                '<span class="muted">Hidden from active jobs by the current rules</span> '
-                if row.get("_saved_rules_hidden")
-                else f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
-            )
-            if result != "INCLUDE":
-                local_action += f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+        promote_form = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+                  {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
+                  <button class="primary" type="submit">__LABEL__</button></form>'''
+        trash_form = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="trash">
                   <button class="danger" type="submit">Trash false positive</button></form>'''
+        if not saved_id:
+            # Excluded or unmatched posts that are not yet saved can also be
+            # rescued into the active review list without changing any rule.
+            label = "Add / restore to active review" if result == "INCLUDE" else "Add to active review"
+            local_action = promote_form.replace("__LABEL__", label)
         elif saved_deleted:
-            local_action = (
-                f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
+            if result == "INCLUDE":
+                local_action = promote_form.replace("__LABEL__", "Add / restore to active review")
+            elif undo_id == int(row["id"]):
+                local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="undo_trash">
                   <button id="act-undo" type="submit">Undo trash (u)</button></form>'''
-                if undo_id == int(row["id"])
-                else '<span class="muted">Already in Trash</span>'
+            else:
+                local_action = '<span class="muted">Already in Trash</span>'
+        elif row.get("_saved_archived") or row.get("_saved_rules_hidden") or saved_score_hidden:
+            note = (
+                "Hidden from active jobs by the current rules"
+                if row.get("_saved_rules_hidden")
+                else "Below cutoff · hidden from active jobs"
+                if saved_score_hidden
+                else "Archived — not in active jobs"
             )
-        if saved_score_hidden:
+            label = "Add / restore to active review" if result == "INCLUDE" else "Add to active review"
             local_action = (
-                '<span class="muted">Below cutoff · hidden from active jobs</span> '
-                + local_action
+                f'<span class="muted">{note}</span> '
+                f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+                + promote_form.replace("__LABEL__", label)
             )
+            if result != "INCLUDE":
+                local_action += trash_form
+        elif saved_id and not saved_deleted:
+            local_action = f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+            if result != "INCLUDE":
+                local_action += trash_form
         text = str(row.get("text") or "")
         cards.append(f'''
 <article class="card audit-card">
@@ -3225,7 +3232,7 @@ def render_analysis(
     <input type="hidden" name="q" value="{_e(query)}">
     <input type="hidden" name="page" value="{int(page)}">
     <label style="display:block;font-size:12px;margin-bottom:4px">Telegram post link</label>
-    <input name="link" type="url" placeholder="https://t.me/..." style="width:100%;min-height:42px" required>
+    <input name="link" type="text" inputmode="url" placeholder="https://t.me/..." style="width:100%;min-height:42px" required>
     <button class="primary" type="submit" style="margin-top:8px">Add to active review</button>
   </form>
 </section>
