@@ -4798,10 +4798,20 @@ def _run_agent_locked(
                     run.error = archive_error
                     pipeline.safe_print(f"[!!] Could not file tailored outputs: {archive_error}")
             if outcome.ok and key:
+                step_limit = _step_limit_outcome(outcome)
                 if archive_error:
                     pipeline.record(
                         key, artifacts=outcome.changed, failed=True,
                         incomplete=True, error=archive_error,
+                    )
+                elif step_limit:
+                    # Tailoring ran but stopped at the step limit: it did not
+                    # finish normally. Flag it unfinished/incomplete so it shows
+                    # as retryable instead of looking like a completed tailor.
+                    pipeline.record(
+                        key, artifacts=outcome.changed, tailored=False,
+                        failed=True, incomplete=True,
+                        error="Tailoring stopped at the step limit — unfinished, retryable",
                     )
                 else:
                     pipeline.record(
