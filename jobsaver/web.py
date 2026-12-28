@@ -21,7 +21,8 @@ is a button (and the same key still works on the page, outside a text field):
     -       = previous post
     +       = next (do not open)
     x       = delete + open next
-    d       = delete, then next
+    d       = trash post (all similar posts when the job has duplicates)
+    t       = trash only this post (when the job has similar posts)
     u       = undo last trash action, when available
     f       = add/remove the current post from Focus
     z       = archive + open next  (restore, when walking the archive)
@@ -1154,7 +1155,7 @@ SCRIPT = r"""
       x: "act-x", X: "act-x",
       d: "act-d", D: "act-d",
       u: "act-undo", U: "act-undo",
-      t: "act-trash-similar", T: "act-trash-similar",
+      t: "act-t", T: "act-t",
       f: "act-focus", F: "act-focus",
       z: "act-z", Z: "act-z",
       a: "act-a", A: "act-a",
@@ -2965,7 +2966,20 @@ def render_review(
     else:
         delete_controls = (
             _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete_open", label="🗑️ Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
-            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete", label="🗑️ Trash this post only" if has_similars else "🗑️ Trash (d)", button_id="act-d", kind="danger")
+            + _action_form(
+                row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+                action="trash_similar" if has_similars else "delete",
+                label=f"🗑️ Trash all similar ({len(similar_ids)}) (d)" if has_similars else "🗑️ Trash (d)",
+                button_id="act-d", kind="danger",
+            )
+            + (
+                _action_form(
+                    row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+                    action="delete", label="🗑️ Trash this post only (t)",
+                    button_id="act-t", kind="danger",
+                )
+                if has_similars else ""
+            )
         )
         archive_control = _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action=archive_action, label=archive_label, button_id="act-z", kind="success")
     focused = bool(_value(row, "focus_at", None))
@@ -3024,24 +3038,18 @@ def render_review(
                 action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
                 button_id="act-restore-similar", kind="success",
             )
+        elif archived:
+            group_controls = _action_form(
+                row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+                action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
+                button_id="act-restore-similar", kind="success",
+            )
         else:
             group_controls = _action_form(
                 row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                action="trash_similar", label=f"Trash all similar ({len(similar_ids)}) (t)",
-                button_id="act-trash-similar", kind="danger",
+                action="archive_similar", label=f"Archive all similar ({len(similar_ids)})",
+                button_id="act-archive-similar", kind="success",
             )
-            if archived:
-                group_controls += _action_form(
-                    row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                    action="restore_similar", label=f"Restore all similar ({len(similar_ids)})",
-                    button_id="act-restore-similar", kind="success",
-                )
-            else:
-                group_controls += _action_form(
-                    row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                    action="archive_similar", label=f"Archive all similar ({len(similar_ids)})",
-                    button_id="act-archive-similar", kind="success",
-                )
 
     status_controls = (
         archive_control + focus_control + other_control + skills_control
@@ -3189,7 +3197,7 @@ def render_review(
     <label for="deadline-edit">Edit deadline</label>
     <input id="deadline-edit" type="date" name="deadline" value="{_e(deadline_value)}">
     <button name="action" value="set_deadline">Save deadline</button>
-    <span class="sub">Leave blank and save to clear it.</span>
+    <span class="sub">Leave blank and save to clear it.{f" Applies to all {len(similar_ids)} similar posts." if has_similars else ""}</span>
   </form>
 """
     reminder_editor = "" if trashed else f"""
@@ -6872,14 +6880,33 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 except ValueError:
                     self._json(400, {"ok": False, "error": "Enter a valid deadline date."})
                     return
-            before_ids = self._view_ids(
+            rows, _saved, _archived, _trashed, _similar = self._queue(
                 view, query, channel, deadline, selected_id=str(current_id),
                 include_tailored=include_tailored,
             )
+            before_ids = [int(_value(item, "id", 0)) for item in rows]
+            selected_review_row = next(
+                (item for item in rows if int(_value(item, "id", 0)) == current_id), row
+            )
+            group_ids = [
+                int(item)
+                for item in list(_value(selected_review_row, "_similar_ids", []) or [current_id])
+            ]
             with self._store() as store:
-                store.update_deadline(
-                    row["chat_id"], row["message_id"], raw_deadline or None
+                # Similar posts describe the same vacancy: keep their deadlines
+                # in sync instead of only updating the visible representative.
+                targets = store.saved_rows_by_ids(group_ids) or [row]
+                updated = sum(
+                    store.update_deadline(
+                        item["chat_id"], item["message_id"], raw_deadline or None
+                    )
+                    for item in targets
                 )
+            message = (
+                f"Deadline updated for {updated} similar posts."
+                if len(targets) > 1
+                else "Deadline updated."
+            )
             target = self._stay_or_next(
                 view, query, channel, deadline, current_id, before_ids,
                 include_tailored=include_tailored,
@@ -6888,7 +6915,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 token, view=view, query=query, channel=channel, deadline=deadline,
                 include_tailored=include_tailored, row_id=target
             )
-            self._json(200, {"ok": True, "msg": "Deadline updated.", "redirect": destination + "&" + urlencode({"msg": "Deadline updated. The review order is refreshed."})})
+            self._json(200, {"ok": True, "msg": message, "redirect": destination + "&" + urlencode({"msg": message + " The review order is refreshed."})})
             return
         if action == "set_reminder":
             raw_reminder = form.get("remind_on", "").strip()
@@ -7376,7 +7403,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         if action == "undo_trash":
             # A single trash carries just this row id; "Trash all similar"
-            # (t) sends the whole group in undo_ids so one undo brings all
+            # (d) sends the whole group in undo_ids so one undo brings all
             # of them back.
             undo_ids = _parse_undo_ids(form.get("undo_ids", "")) or [current_id]
             targets = []

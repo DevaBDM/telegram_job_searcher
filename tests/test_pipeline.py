@@ -571,6 +571,31 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('action="/clean-specific"', page)
         self.assertIn("Clean all specific folders", page)
 
+    def test_d_trashes_all_similar_and_t_trashes_only_this_post(self):
+        page = self._render_review_row()
+        d_button = page.split('id="act-d"', 1)[1].split("</button>", 1)[0]
+        self.assertIn('value="trash_similar"', d_button)
+        self.assertIn("Trash all similar (2) (d)", page)
+        t_button = page.split('id="act-t"', 1)[1].split("</button>", 1)[0]
+        self.assertIn('value="delete"', t_button)
+        self.assertIn("Trash this post only (t)", page)
+        self.assertNotIn("act-trash-similar", page)
+        self.assertIn('t: "act-t"', web.SCRIPT)
+        self.assertNotIn("act-trash-similar", web.SCRIPT)
+
+    def test_single_post_d_trashes_only_this_post_and_has_no_t_button(self):
+        page = self._render_review_row(_similar_ids=[42])
+        self.assertIn('id="act-d"', page)
+        d_button = page.split('id="act-d"', 1)[1].split("</button>", 1)[0]
+        self.assertIn('value="delete"', d_button)
+        self.assertIn("Trash (d)", page)
+        self.assertNotIn('id="act-t"', page)
+        self.assertNotIn('value="trash_similar"', page)
+
+    def test_deadline_editor_mentions_similar_posts(self):
+        page = self._render_review_row()
+        self.assertIn("Applies to all 2 similar posts.", page)
+
     def test_review_uses_three_column_layout_with_splitter_controls(self):
         page = self._render_review_row()
         self.assertIn('class="review-layout"', page)
@@ -2784,7 +2809,7 @@ class ActionNavigateNextTests(unittest.TestCase):
 
 
 class TrashSimilarUndoTests(TempWork):
-    """Pressing t (Trash all similar) must be undoable as one group."""
+    """Pressing d (Trash all similar) must be undoable as one group."""
 
     POST_TEXT = (
         "Senior Python Developer at Acme Corp. Requirements: Python, FastAPI and "
@@ -2895,6 +2920,28 @@ class TrashSimilarUndoTests(TempWork):
                 self.assertEqual(store.count_saved(), 3)
                 restored_ids = sorted(int(row["id"]) for row in store.review_jobs())
             self.assertEqual(restored_ids, sorted(int(row["id"]) for row in rows))
+
+    def test_deadline_update_from_no_deadline_applies_to_all_similar(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database, rows = self._seed_group(tmp, 3)
+            first = rows[0]
+            fake = self.FakeHandler(database)
+            web.ReviewHandler._action(
+                fake,
+                f"/job/{first['id']}/action",
+                {
+                    "view": "active", "q": "", "channel": "",
+                    "filter_deadline": web.NO_DEADLINE,
+                    "action": "set_deadline", "deadline": "2026-12-15",
+                },
+                "tok",
+            )
+            self.assertEqual(fake.code, 200)
+            with Store(database) as store:
+                for row in rows:
+                    updated = store.find_saved(row["chat_id"], row["message_id"])
+                    self.assertEqual(updated["deadline"], "2026-12-15")
+            self.assertIn("3 similar posts", fake.payload["msg"])
 
     def test_undo_of_a_single_trash_still_restores_one_post(self):
         with tempfile.TemporaryDirectory() as tmp:
