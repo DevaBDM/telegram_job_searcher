@@ -98,10 +98,61 @@ header { position: sticky; top: 0; z-index: 2; background: #1b1e23;
          display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
 header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; }
 header .counts { color: #9aa4af; font-size: 13px; }
-main { max-width: 1280px; margin: 0 auto; padding: 22px 28px 64px; }
-.review-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(250px, 300px); gap: 22px; align-items: start; }
-.review-layout > section { min-width: 0; }
+main { max-width: none; width: 100%; margin: 0; padding: 22px 28px 64px; }
+:root {
+  --col-left: minmax(240px, 1fr);
+  --col-middle: minmax(0, 2fr);
+  --col-right: minmax(280px, 1fr);
+}
+.review-layout {
+  display: grid;
+  grid-template-columns: var(--col-left) 6px var(--col-middle) 6px var(--col-right);
+  gap: 0;
+  align-items: start;
+  width: 100%;
+}
+.review-left { min-width: 0; overflow: auto; padding-right: 6px; }
+.review-middle { min-width: 0; overflow: auto; padding-left: 6px; padding-right: 6px; }
+.review-right { min-width: 0; overflow: auto; padding-left: 6px; }
+.review-splitter {
+  position: relative;
+  width: 6px;
+  cursor: col-resize;
+  background: transparent;
+  z-index: 10;
+  touch-action: none;
+  align-self: stretch;
+}
+.review-splitter::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: #404853;
+  transform: translateX(-50%);
+}
+.review-splitter:hover::before {
+  background: #5595ff;
+  width: 2px;
+}
 .job-list { position: sticky; top: 82px; z-index: 1; min-width: 0; max-height: calc(100vh - 102px); overflow: auto; }
+@media (max-width: 1250px) {
+  :root { --col-left: minmax(220px, 1fr); --col-middle: minmax(0, 1fr); --col-right: minmax(260px, 1fr); }
+}
+@media (max-width: 1050px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); }
+  .review-left { grid-column: 1; padding-right: 0; }
+  .review-middle { grid-column: 1; }
+  .review-right { grid-column: 1; padding-left: 0; }
+  .review-splitter { display: none; }
+}
+@media (max-width: 850px) {
+  .review-layout { grid-template-columns: minmax(0, 1fr); }
+  .job-list { position: static; max-height: 420px; }
+  .review-splitter { display: none; }
+}
 .job-list .queue { margin-top: 10px; }
 .job-list li { padding: 8px 7px; }
 .job-list li.current { background: #223042; border-radius: 6px; }
@@ -150,12 +201,12 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
   line-height: 20px;
   text-align: center;
   border-radius: 10px;
-  background: #e05540;
-  color: #fff;
+  background: #262b33;
+  color: #e6e8ea;
   font-size: 11px;
   font-weight: 800;
   box-shadow: 0 0 0 1px #191d22;
-  border: 1px solid #e05540;
+  border: 1px solid #39414b;
 }
 .tab-badge.zero { display: none; }
 .tab-badge.active { background: #1f6feb; border-color: #5595ff; }
@@ -163,17 +214,12 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
 .filter-panel { background: #191d22; border: 1px solid #303741; border-radius: 10px;
   padding: 14px; margin: 0 0 16px; }
 .filter-form { display: grid; gap: 14px; margin: 0 !important; }
-.filter-primary { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, .7fr) minmax(0, .8fr) auto;
-  gap: 10px; align-items: end; }
-.filter-field { display: grid; gap: 4px; min-width: 0; }
-.filter-field > span, .filter-group-label { color: #aeb7c1; font-size: 12px; font-weight: 650; letter-spacing: .02em; }
+.filter-primary { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+.filter-field { display: grid; gap: 4px; flex: 1 0 200px; }
 .filter-field input, .filter-field select { width: 100%; min-width: 0; min-height: 42px; }
-.filter-primary > button { min-height: 42px; white-space: nowrap; }
-@media (max-width: 1100px) and (min-width: 651px) {
-  .filter-primary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .filter-keyword { grid-column: 1 / -1; }
-  .filter-primary > button { justify-self: start; }
-}
+.filter-field input[type="date"] { min-width: 120px; }
+.filter-field > span, .filter-group-label { color: #aeb7c1; font-size: 12px; font-weight: 650; letter-spacing: .02em; }
+.filter-primary > button { flex-shrink: 0; min-height: 42px; white-space: nowrap; }
 .filter-secondary { display: flex; flex-wrap: wrap; gap: 18px 28px; align-items: start;
   padding-top: 12px; border-top: 1px solid #2a2f36; }
 .filter-group { display: grid; gap: 6px; }
@@ -311,8 +357,6 @@ kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414
   .danger-actions button { width: 100%; }
   input[type=search] { min-width: 0; width: 100%; }
   .filter-panel { padding: 12px; }
-  .filter-primary { grid-template-columns: 1fr; gap: 9px; }
-  .filter-primary > button { width: 100%; }
   .filter-secondary { display: grid; grid-template-columns: 1fr; gap: 14px; }
   .filter-actions .btn { flex: 1 1 auto; justify-content: center; text-align: center; }
   .view-position { width: 100%; margin-left: 0; }
@@ -885,6 +929,88 @@ SCRIPT = r"""
     var nextSimilar = document.querySelector("a.similar-next[href]");
     if (nextSimilar) prefetchReviewPage(nextSimilar.href);
     revealCurrentSidebarJob();
+
+    // Draggable column splitters for the 3-column review layout.
+    var initSplitters = function () {
+      var layout = document.querySelector(".review-layout");
+      var splitters = document.querySelectorAll(".review-splitter");
+      if (!layout || !splitters.length) return;
+
+      var root = document.documentElement;
+
+      // Track column sizes in JS (avoid unreliable CSS computed-style parsing).
+      var colSizes = { l: 1, m: 2, r: 1 };
+
+      var applySizes = function (l, m, r) {
+        colSizes = { l: l, m: m, r: r };
+        root.style.setProperty("--col-left", "minmax(240px, " + l + "fr)");
+        root.style.setProperty("--col-middle", "minmax(0, " + m + "fr)");
+        root.style.setProperty("--col-right", "minmax(280px, " + r + "fr)");
+      };
+
+      // Initialize from CSS variables on page load.
+      var initFromCss = function () {
+        var style = getComputedStyle(layout);
+        var cols = style.gridTemplateColumns || "";
+        var m = cols.match(/(\d+(?:\.\d+)?)fr/g);
+        if (m && m.length >= 3) {
+          colSizes = { l: parseFloat(m[0]), m: parseFloat(m[1]), r: parseFloat(m[2]) };
+        }
+      };
+      initFromCss();
+
+      splitters.forEach(function (splitter) {
+        var dragging = false;
+        var startX = 0;
+        var start = { l: 1, m: 2, r: 1 };
+
+        splitter.addEventListener("mousedown", function (e) {
+          dragging = true;
+          startX = e.clientX;
+          start = { l: colSizes.l, m: colSizes.m, r: colSizes.r };
+          splitter.classList.add("is-dragging");
+          document.body.style.cursor = "col-resize";
+          document.body.style.userSelect = "none";
+          e.preventDefault();
+        });
+
+        document.addEventListener("mousemove", function (e) {
+          if (!dragging) return;
+          var dx = e.clientX - startX;
+          // Compute pixels-per-fr so divider tracks cursor 1:1.
+          var rect = layout.getBoundingClientRect();
+          var totalFr = start.l + start.m + start.r;
+          var splitterPx = 12; // two 6px splitters
+          var pxPerFr = (rect.width - splitterPx) / totalFr;
+          var deltaFr = dx / pxPerFr; // positive = dragging right
+          var nl, nm, nr;
+          if (splitter.dataset.side === "left") {
+            // divider between left & middle: drag right → divider moves right → left grows, middle shrinks
+            nl = Math.max(0.5, start.l + deltaFr);
+            var leftChange = nl - start.l; // positive = left grew
+            nm = Math.max(0.5, start.m - leftChange);
+            nr = start.r;
+          } else {
+            // divider between middle & right: drag right → divider moves right → middle grows, right shrinks
+            nr = Math.max(0.5, start.r - deltaFr);
+            var rightChange = start.r - nr; // positive = right shrank
+            nm = Math.max(0.5, start.m + rightChange);
+            nl = start.l;
+          }
+          applySizes(nl, nm, nr);
+        });
+
+        document.addEventListener("mouseup", function () {
+          if (!dragging) return;
+          dragging = false;
+          splitter.classList.remove("is-dragging");
+          document.body.style.cursor = "";
+          document.body.style.userSelect = "";
+        });
+      });
+    };
+
+    initSplitters();
   };
   // Keep the selected job visible inside the scrollable "Jobs in this view"
   // sidebar.  The whole card is rebuilt on every SPA swap, so the sidebar
@@ -2682,10 +2808,7 @@ def render_review(
             'Use “Keep separate in Active” if two similar posts are actually different jobs.</p></div>'
         )
     elif view == "active" and similar_count:
-        similar_info = (
-            f'<p class="sub">{similar_count} similar post(s) are hidden from Active. '
-            'Open Similar hidden above to inspect them.</p>'
-        )
+        similar_info = ""
     skills_info = ""
     if view == "skills":
         skills_info = (
@@ -2915,26 +3038,6 @@ def render_review(
 </div>
 """
 
-    upcoming_html = ""
-    if upcoming:
-        items = []
-        for item in upcoming[:8]:
-            item_id = _value(item, "id")
-            href = _review_query(
-                token, view=view, query=query, channel=channel, deadline=deadline,
-                include_tailored=include_tailored, row_id=item_id
-            )
-            items.append(
-                f'<li><a href="{_e(href)}">{_e(_value(item, "chat_title"))}</a>'
-                f' <span class="sub">score={_score_cell(_value(item, "match_score"))} · '
-                f'deadline={_e(_value(item, "deadline") or "unknown")} · '
-                f"id={_e(item_id)}</span></li>"
-            )
-        upcoming_html = (
-            '<div class="card"><strong>Up next</strong>'
-            f'<ul class="queue">{"".join(items)}</ul></div>'
-        )
-
     posted = _day(_value(row, "message_date")) or "unknown"
     deadline_value = str(_value(row, "deadline", "") or "")[:10]
     reminder_value = str(_value(row, "remind_on", "") or "")[:10]
@@ -3077,93 +3180,80 @@ def render_review(
             f'</span><div style="margin-top:8px">{prev_html} {next_html}</div></div>'
         )
     body = f"""
-<div class="review-layout"><section>
-<nav class="view-tabs" aria-label="Job lists">{tabs}
-  <span class="view-position">{index} of {total} · ID { _e(row_id) }</span>
-</nav>
-{search}
-{overdue_cleanup}
-{similar_info}{skills_info}
-{notice}
-<div class="card job-details">
-  <div class="row job-heading">
-    <span class="channel">{_e(_value(row, "chat_title"))}</span>
-    {apply_chip}
-    {_badges(entry)}
-    {similar_controls}
+<div class="review-layout">
+  <div class="review-left">
+    <nav class="view-tabs" aria-label="Job lists">{tabs}
+      <span class="view-position">{index} of {total} · ID { _e(row_id) }</span>
+    </nav>
+    {similar_info}{skills_info}
+    {notice}
+    <div class="card job-controls">
+      {actions}
+    </div>
   </div>
-  <dl class="meta" style="margin-top:12px">
-    <dt>matched rules</dt><dd>{_e(_value(row, "matched"))}</dd>
-    <dt>match score</dt><dd>{score_display} <span class="sub">profile fit, not hiring odds</span></dd>
-    <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
-    <dt>remind by</dt><dd>{reminder_display}</dd>
-    {similar_meta}
-    <dt>posted</dt><dd>{_e(posted)}</dd>
-    {trashed_at}
-    <dt>telegram</dt><dd>{f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>' if link else '(no stored link)'}</dd>
-    <dt>row id</dt><dd><code>{_e(row_id)}</code> · message #{_e(_value(row, "message_id"))}</dd>
-  </dl>
-  {deadline_editor}
-  {reminder_editor}
-  <div class="job-actions">{actions}</div>
-  {show_block}
-</div>
-{telegram_content}
+  <div class="review-splitter" data-side="left"></div>
+  <div class="review-middle">
+    {telegram_content}
 
-<div class="card posting-editor">
-  <strong>Job posting and application tools</strong>
-  <p class="muted" style="margin:6px 0 10px">
-    Telegram is usually only the teaser. Open (o), copy the listing, paste it
-    here. Choose the note status and application date below. Note only never
-    includes a cover letter; adding one is a separate explicit action. AI work
-    opens its progress in a new tab, so you can keep reviewing jobs here.
-  </p>
-  {position_editors}
-  <form method="post" action="/job/{_e(row_id)}/action" style="margin-top:10px">
-    {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
-    <input type="hidden" name="action" value="add_position">
-    <button class="accent" type="submit">Add another position</button>
-    <span class="sub">Adds a second position under this same job post.</span>
-  </form>
-  <div class="posting-action-groups">
-      <section class="posting-action-group">
-        <span class="posting-group-label">Apply</span>
-        <div class="posting-action-buttons">
-          <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
-            {_token_input(token)}
-            <input type="hidden" name="view" value="{_e(view)}">
-            <input type="hidden" name="q" value="{_e(query)}">
-            <input type="hidden" name="channel" value="{_e(channel)}">
-            <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
-            {'<input type="hidden" name="filter_include_tailored" value="1">' if include_tailored else ''}
-            <input type="hidden" name="action" value="apply_identify">
-            <input type="hidden" name="position" value="1">
-            <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
-          </form>
-          <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
-            {_token_input(token)}
-            <input type="hidden" name="view" value="{_e(view)}">
-            <input type="hidden" name="q" value="{_e(query)}">
-            <input type="hidden" name="channel" value="{_e(channel)}">
-            <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
-            {'<input type="hidden" name="filter_include_tailored" value="1">' if include_tailored else ''}
-            <input type="hidden" name="action" value="apply_this_job">
-            <input type="hidden" name="position" value="1">
-            <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
-          </form>
-        </div>
-      </section>
-      <section class="posting-action-group">
-        <span class="posting-group-label">Identified apply method</span>
-        <div class="posting-action-buttons">
-          {_apply_details_html(row, apply_error)}
-        </div>
-      </section>
+    <div class="card posting-editor">
+      <strong>Job posting and application tools</strong>
+      <p class="muted" style="margin:6px 0 10px">
+        Telegram is usually only the teaser. Open (o), copy the listing, paste it
+        here. Choose the note status and application date below. Note only never
+        includes a cover letter; adding one is a separate explicit action. AI work
+        opens its progress in a new tab, so you can keep reviewing jobs here.
+      </p>
+      {position_editors}
+      <form method="post" action="/job/{_e(row_id)}/action" style="margin-top:10px">
+        {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
+        <input type="hidden" name="action" value="add_position">
+        <button class="accent" type="submit">Add another position</button>
+        <span class="sub">Adds a second position under this same job post.</span>
+      </form>
+      <div class="posting-action-groups">
+          <section class="posting-action-group">
+            <span class="posting-group-label">Apply</span>
+            <div class="posting-action-buttons">
+              <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
+                {_token_input(token)}
+                <input type="hidden" name="view" value="{_e(view)}">
+                <input type="hidden" name="q" value="{_e(query)}">
+                <input type="hidden" name="channel" value="{_e(channel)}">
+                <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
+                {'<input type="hidden" name=\"filter_include_tailored\" value=\"1\">' if include_tailored else ''}
+                <input type="hidden" name="action" value="apply_identify">
+                <input type="hidden" name="position" value="1">
+                <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
+              </form>
+              <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
+                {_token_input(token)}
+                <input type="hidden" name="view" value="{_e(view)}">
+                <input type="hidden" name="q" value="{_e(query)}">
+                <input type="hidden" name="channel" value="{_e(channel)}">
+                <input type="hidden" name="filter_deadline" value="{_e(deadline)}">
+                {'<input type="hidden" name=\"filter_include_tailored\" value=\"1\">' if include_tailored else ''}
+                <input type="hidden" name="action" value="apply_this_job">
+                <input type="hidden" name="position" value="1">
+                <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
+              </form>
+            </div>
+          </section>
+          <section class="posting-action-group">
+            <span class="posting-group-label">Identified apply method</span>
+            <div class="posting-action-buttons">
+              {_apply_details_html(row, apply_error)}
+            </div>
+          </section>
+      </div>
+    </div>
+  </div>
+  <div class="review-splitter" data-side="right"></div>
+  <div class="review-right">
+    {search}
+    {sidebar}{pagination}
+    {overdue_cleanup}
   </div>
 </div>
-
-{upcoming_html}
-</section>{sidebar}{pagination}</div>
 """
     return _layout(
         f"[{index}/{total}] {_value(row, 'chat_title')} · JobSaver",
