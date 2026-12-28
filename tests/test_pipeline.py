@@ -596,6 +596,12 @@ class WebReviewRenderTests(unittest.TestCase):
         page = self._render_review_row()
         self.assertIn("Applies to all 2 similar posts.", page)
 
+    def test_archive_all_similar_lives_in_job_status_group(self):
+        page = self._render_review_row()
+        status_group = page.split(">Job status</span>", 1)[1].split("</section>", 1)[0]
+        self.assertIn("Archive all similar (2)", status_group)
+        self.assertNotIn(">Similar posts</span>", page)
+
     def test_review_uses_three_column_layout_with_splitter_controls(self):
         page = self._render_review_row()
         self.assertIn('class="review-layout"', page)

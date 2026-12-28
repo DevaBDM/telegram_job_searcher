@@ -3144,7 +3144,9 @@ def render_review(
             )
 
     status_controls = (
-        archive_control + focus_control + other_control + skills_control
+        archive_control
+        + ("" if trashed else group_controls)
+        + focus_control + other_control + skills_control
         + similarity_control + apply_mode_control
     )
     status_group = (
@@ -3152,16 +3154,12 @@ def render_review(
         f'<div class="action-buttons">{status_controls}</div></section>'
         if status_controls else ""
     )
-    related_group = (
-        f'<section class="action-group"><span class="action-group-label">Similar posts</span>'
-        f'<div class="action-buttons">{group_controls}</div></section>'
-        if group_controls else ""
-    )
     restore_mode = trashed
+    manage_controls = delete_controls + (group_controls if trashed else "")
     manage_group = (
         f'<section class="action-group {"restore-group" if restore_mode else "trash-group"}">'
         f'<span class="action-group-label">{"Restore" if restore_mode else "Trash"}</span>'
-        f'<div class="action-buttons">{delete_controls}</div></section>'
+        f'<div class="action-buttons">{manage_controls}</div></section>'
     )
     actions = f"""
 <div class="job-action-groups">
@@ -3179,7 +3177,6 @@ def render_review(
   </section>
   {status_group}
   {manage_group}
-  {related_group}
 </div>
 <p class="hint">
   Sorted by deadline: the soonest deadline is reviewed first, and posts with no
