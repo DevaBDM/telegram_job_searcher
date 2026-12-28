@@ -2443,9 +2443,9 @@ _ACTION_ICONS: dict[str, str] = {
     "archive_open": "archive",
     "archive_similar": "archive",
     "archive_position": "archive",
-    "delete_open": "trash",
+    "delete_open": "trash-next",
     "delete": "trash",
-    "trash_similar": "trash",
+    "trash_similar": "trash-group",
     "toggle_focus": "push-pin",
     "unmark_other": "list-checks",
     "mark_other": "briefcase",
@@ -2454,7 +2454,7 @@ _ACTION_ICONS: dict[str, str] = {
     "keep_separate": "stack",
     "group_similar": "stack",
     "set_in_person": "person-simple-walk",
-    "also_in_person": "person-simple-walk",
+    "also_in_person": "list-plus",
     "clear_in_person": "person-simple-walk",
     "set_online": "desktop",
     "tailor": "scissors",
@@ -3978,7 +3978,7 @@ def render_ready_to_apply(
                     f'{_token_input(token)}'
                     '<input type="hidden" name="view" value="ready_to_apply">'
                     '<input type="hidden" name="return_view" value="ready_to_apply">'
-                    f'<button name="action" value="also_in_person" kind="accent">{icon("person-simple-walk")}Also list in person (keep online)</button>'
+                    f'<button name="action" value="also_in_person" kind="accent">{icon("list-plus")}Also list in person (keep online)</button>'
                     '</form>'
                 )
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""

@@ -362,7 +362,24 @@ _ICON_BODIES: dict[str, str] = {
         "4,9-24,20v4a8,8,0,0,1-16,0v-4c0-19.85,17.94-36,40-36s40,16.15,40,36C168,125.38,154.24,139.93,136"
         ",143.28Z\"/>"
     ),
+    "list-plus": (
+        "<path d=\"M208,32H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,"
+        "0,0,0,208,32ZM64,72H192a8,8,0,0,1,0,16H64a8,8,0,0,1,0-16Zm56,112H64a8,8,0,0,1,0-16h56a8,8,0,"
+        "0,1,0,16Zm16-48H64a8,8,0,0,1,0-16h72a8,8,0,0,1,0,16Zm64,32H184v16a8,8,0,0,1-16,0V168H152a8,8,"
+        "0,0,1,0-16h16V136a8,8,0,0,1,16,0v16h16a8,8,0,0,1,0,16Z\"/>"
+    ),
 }
+
+# Composite glyphs: a full-size main icon with a smaller secondary icon beside
+# it, so actions that share a base symbol (e.g. trash) are still distinct.
+_ICON_BODIES["trash-next"] = (
+    '<g transform="translate(0 32) scale(0.7)">' + _ICON_BODIES["trash"] + "</g>"
+    '<g transform="translate(148 84) scale(0.45)">' + _ICON_BODIES["arrow-right"] + "</g>"
+)
+_ICON_BODIES["trash-group"] = (
+    '<g transform="translate(0 32) scale(0.7)">' + _ICON_BODIES["trash"] + "</g>"
+    '<g transform="translate(148 84) scale(0.44)">' + _ICON_BODIES["stack"] + "</g>"
+)
 
 
 def icon(name: str, cls: str = "") -> str:
