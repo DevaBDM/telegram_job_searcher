@@ -571,6 +571,39 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn('action="/clean-specific"', page)
         self.assertIn("Clean all specific folders", page)
 
+    def test_review_uses_three_column_layout_with_splitter_controls(self):
+        page = self._render_review_row()
+        self.assertIn('class="review-layout"', page)
+        self.assertIn('class="review-left"', page)
+        self.assertIn('class="review-middle"', page)
+        self.assertIn('class="review-right"', page)
+        self.assertEqual(page.count('class="review-splitter"'), 2)
+        self.assertIn('<div class="review-tabs-fullwidth">', page)
+
+    def test_tab_hover_expansion_is_overlay_and_does_not_reserve_margin(self):
+        view_tabs_rule = web.CSS.split(".view-tabs {", 1)[1].split("}", 1)[0]
+        self.assertNotIn("300px", view_tabs_rule)
+        self.assertIn("flex-wrap: wrap", view_tabs_rule)
+        self.assertIn(".view-tabs .btn:hover:not(.active-filter) .tab-text", web.CSS)
+        self.assertIn("position: absolute", web.CSS)
+
+    def test_splitter_script_persists_sizes_and_clamps_to_minimums(self):
+        script = web.SCRIPT
+        self.assertIn("pointerdown", script)
+        self.assertIn("localStorage.getItem(storageKey)", script)
+        self.assertIn("--col-left-min", script)
+        self.assertNotIn("getComputedStyle(layout).gridTemplateColumns", script)
+
+    def test_sidebar_sticky_offset_tracks_measured_header_height(self):
+        self.assertIn("--header-h", web.CSS)
+        self.assertIn("syncHeaderHeight", web.SCRIPT)
+        self.assertIn("--header-h", web.SCRIPT)
+
+    def test_sidebar_anchors_to_telegram_post_in_narrow_layout(self):
+        css = web.CSS
+        self.assertIn("grid-row: 1 / span 2", css)
+        self.assertIn("grid-template-columns: minmax(0, 1fr) minmax(260px, 340px)", css)
+
     def test_review_offers_a_no_deadline_quick_filter(self):
         page = self._render_review_row()
         self.assertIn("No deadline", page)

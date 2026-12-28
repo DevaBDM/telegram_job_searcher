@@ -100,13 +100,20 @@ header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; 
 header .counts { color: #9aa4af; font-size: 13px; }
 main { max-width: none; width: 100%; margin: 0; padding: 22px 28px 64px; }
 :root {
-  --col-left: minmax(240px, 1fr);
-  --col-middle: minmax(0, 2fr);
-  --col-right: minmax(280px, 1fr);
+  --col-left: 1fr;
+  --col-middle: 2fr;
+  --col-right: 1fr;
+  --col-left-min: 240px;
+  --col-middle-min: 160px;
+  --col-right-min: 280px;
+  --header-h: 72px;
 }
 .review-layout {
   display: grid;
-  grid-template-columns: var(--col-left) 6px var(--col-middle) 6px var(--col-right);
+  grid-template-columns:
+    minmax(var(--col-left-min), var(--col-left)) 6px
+    minmax(var(--col-middle-min), var(--col-middle)) 6px
+    minmax(var(--col-right-min), var(--col-right));
   gap: 0;
   align-items: start;
   width: 100%;
@@ -137,21 +144,27 @@ main { max-width: none; width: 100%; margin: 0; padding: 22px 28px 64px; }
   background: #5595ff;
   width: 2px;
 }
-.job-list { position: sticky; top: 82px; z-index: 1; min-width: 0; max-height: calc(100vh - 102px); overflow: auto; }
+.job-list { position: sticky; top: calc(var(--header-h) + 10px); z-index: 1; min-width: 0;
+  max-height: calc(100vh - var(--header-h) - 30px); overflow: auto; }
 @media (max-width: 1250px) {
-  :root { --col-left: minmax(220px, 1fr); --col-middle: minmax(0, 1fr); --col-right: minmax(260px, 1fr); }
+  :root { --col-left-min: 220px; --col-right-min: 260px; }
 }
 @media (max-width: 1050px) {
-  .review-layout { grid-template-columns: minmax(0, 1fr); }
-  .review-left { grid-column: 1; padding-right: 0; }
-  .review-middle { grid-column: 1; }
-  .review-right { grid-column: 1; padding-left: 0; }
+  /* Narrow layout: one main content column (telegram post first, then the
+     job controls/details) plus the sidebar in its own column. */
+  .review-layout { grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); }
+  .review-left { grid-column: 1; grid-row: 2; padding-left: 0; padding-right: 0; }
+  .review-middle { grid-column: 1; grid-row: 1; padding-left: 0; padding-right: 0; }
+  /* Sidebar anchored to the telegram post top. */
+  .review-right { grid-column: 2; grid-row: 1 / span 2; padding-left: 12px; }
   .review-splitter { display: none; }
 }
 @media (max-width: 850px) {
   .review-layout { grid-template-columns: minmax(0, 1fr); }
+  .review-left { grid-row: auto; }
+  .review-middle { grid-row: auto; }
+  .review-right { grid-column: 1; grid-row: auto; padding-left: 0; }
   .job-list { position: static; max-height: 420px; }
-  .review-splitter { display: none; }
 }
 .job-list .queue { margin-top: 10px; }
 .job-list li { padding: 8px 7px; }
@@ -159,10 +172,10 @@ main { max-width: none; width: 100%; margin: 0; padding: 22px 28px 64px; }
 .job-list a { display: block; border-radius: 5px; padding: 2px 4px; overflow-wrap: anywhere; }
 .job-list li.current a { color: #fff; font-weight: 650; }
 .job-list li:hover { background: #20262e; border-radius: 6px; }
-@media (max-width: 850px) { .review-layout { grid-template-columns: minmax(0, 1fr); } .job-list { position: static; max-height: 420px; } }
 form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
-.view-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; padding-bottom: 14px;
-  border-bottom: 1px solid #2a2f36; }
+.view-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px;
+  padding-bottom: 14px; border-bottom: 1px solid #2a2f36; }
+.review-tabs-fullwidth { grid-column: 1 / -1; padding: 0 0 14px 0; }
 .view-tabs .btn.active-filter { background: #1f6feb; border-color: #5595ff; color: #fff;
   box-shadow: 0 0 0 2px rgb(31 111 235 / 20%); font-weight: 650; }
 .view-tabs .btn.active-filter:hover { background: #2a7cf5; }
@@ -171,6 +184,7 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
   align-items: center;
   gap: 6px;
   position: relative;
+  padding-right: 26px;
 }
 .view-tabs .btn .tab-icon { font-size: 15px; line-height: 1; }
 .view-tabs .btn .tab-text {
@@ -179,18 +193,34 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
   max-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  transition: opacity 0.14s ease, max-width 0.14s ease, margin-left 0.14s ease;
-  margin-left: 0;
+  transition: opacity 0.14s ease, max-width 0.14s ease;
   font-size: inherit;
 }
-.view-tabs .btn:hover .tab-text,
+/* The active tab is permanently expanded in the flow; that width is stable. */
 .view-tabs .btn.active-filter .tab-text {
   opacity: 1;
   max-width: 400px;
   margin-left: 6px;
 }
-.view-tabs .btn {
-  padding-right: 26px;
+/* Hovered tabs expand their label as an absolute overlay instead of widening
+   in the flex row.  The button's layout box never changes, so a tab near the
+   right edge can never wrap to the next row and loop the hover state. */
+.view-tabs .btn:hover:not(.active-filter) .tab-text {
+  position: absolute;
+  left: 100%;
+  top: -1px;
+  bottom: -1px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 11px;
+  margin-left: 0;
+  max-width: 400px;
+  opacity: 1;
+  background: #303743;
+  border: 1px solid #39414b;
+  border-left: 0;
+  border-radius: 0 6px 6px 0;
+  z-index: 3;
 }
 .tab-badge {
   position: absolute;
@@ -299,7 +329,6 @@ button.success:hover { background: #286141; }
 button.accent { background: #35294c; border-color: #59427c; color: #e0d0ff; }
 button.accent:hover { background: #463363; }
 .posting-action-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
-.posting-action-group.research-group { grid-column: 1 / -1; }
 .posting-action-group button { min-height: 42px; }
 .posting-action-group [value="tailor"] { background: #1f6feb; border-color: #5595ff; color: #fff; font-weight: 650; }
 .gen-select { display: flex; gap: 10px; align-items: center; border: 1px solid #404853; border-radius: 8px; padding: 6px 10px; background: #1e252c; }
@@ -363,7 +392,7 @@ kbd { font: 11px/1.2 ui-monospace, Consolas, monospace; border: 1px solid #39414
   .similar-nav { width: 100%; margin-left: 0; }
   .similar-nav .btn { flex: 1 1 auto; justify-content: center; text-align: center; }
   .job-action-groups, .posting-action-groups { grid-template-columns: minmax(0, 1fr); }
-  .action-group.navigation-group, .posting-action-group.research-group { grid-column: auto; }
+  .action-group.navigation-group { grid-column: auto; }
   .action-buttons > *, .posting-action-buttons > * { flex: 1 1 auto; }
   .action-buttons form { display: flex; }
   .action-buttons button, .action-buttons .btn, .posting-action-group button { width: 100%; }
@@ -715,7 +744,17 @@ SCRIPT = r"""
       navigateTo(target.href, y);
     } catch (err) {}
   });
+  // Keep the sticky sidebar offset in sync with the real header height so the
+  // job list never hides under the header or floats below it.
+  var syncHeaderHeight = function () {
+    var header = document.querySelector("header");
+    if (!header) return;
+    var h = header.offsetHeight;
+    if (h) document.documentElement.style.setProperty("--header-h", h + "px");
+  };
+  window.addEventListener("resize", syncHeaderHeight);
   var initReviewPage = function () {
+    syncHeaderHeight();
     var searchForm = document.querySelector("form.search[method='get'][action='/']");
     if (searchForm) {
       var deadlineInput = searchForm.querySelector("input[name='deadline']");
@@ -936,76 +975,120 @@ SCRIPT = r"""
       var splitters = document.querySelectorAll(".review-splitter");
       if (!layout || !splitters.length) return;
 
+      var leftCol = layout.querySelector(".review-left");
+      var middleCol = layout.querySelector(".review-middle");
+      var rightCol = layout.querySelector(".review-right");
+      if (!leftCol || !middleCol || !rightCol) return;
+
       var root = document.documentElement;
+      var storageKey = "jobsaver-review-cols";
 
-      // Track column sizes in JS (avoid unreliable CSS computed-style parsing).
-      var colSizes = { l: 1, m: 2, r: 1 };
-
-      var applySizes = function (l, m, r) {
-        colSizes = { l: l, m: m, r: r };
-        root.style.setProperty("--col-left", "minmax(240px, " + l + "fr)");
-        root.style.setProperty("--col-middle", "minmax(0, " + m + "fr)");
-        root.style.setProperty("--col-right", "minmax(280px, " + r + "fr)");
+      var widthOf = function (el) {
+        var rect = el.getBoundingClientRect();
+        return rect.width > 0 ? rect.width : 0;
+      };
+      var minPx = function (name, fallback) {
+        var raw = getComputedStyle(root).getPropertyValue(name);
+        var n = parseFloat(raw);
+        return isFinite(n) ? n : fallback;
+      };
+      // CSS only ever stores bare fr weights; the minmax() floors live in CSS
+      // media queries via --col-*-min variables.
+      var applyPx = function (lPx, mPx, rPx) {
+        var total = lPx + mPx + rPx;
+        if (!(total > 0)) return;
+        root.style.setProperty("--col-left", (lPx / total * 4) + "fr");
+        root.style.setProperty("--col-middle", (mPx / total * 4) + "fr");
+        root.style.setProperty("--col-right", (rPx / total * 4) + "fr");
+      };
+      var saveColumns = function () {
+        var l = widthOf(leftCol);
+        var m = widthOf(middleCol);
+        var r = widthOf(rightCol);
+        var total = l + m + r;
+        if (!(total > 0)) return;
+        try {
+          localStorage.setItem(storageKey, JSON.stringify({
+            l: l / total * 4, m: m / total * 4, r: r / total * 4
+          }));
+        } catch (err) {}
       };
 
-      // Initialize from CSS variables on page load.
-      var initFromCss = function () {
-        var style = getComputedStyle(layout);
-        var cols = style.gridTemplateColumns || "";
-        var m = cols.match(/(\d+(?:\.\d+)?)fr/g);
-        if (m && m.length >= 3) {
-          colSizes = { l: parseFloat(m[0]), m: parseFloat(m[1]), r: parseFloat(m[2]) };
+      // Restore the last dragged widths across page loads.
+      try {
+        var saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+        if (saved && saved.l > 0 && saved.m > 0 && saved.r > 0) {
+          root.style.setProperty("--col-left", saved.l + "fr");
+          root.style.setProperty("--col-middle", saved.m + "fr");
+          root.style.setProperty("--col-right", saved.r + "fr");
         }
-      };
-      initFromCss();
+      } catch (err) {}
 
       splitters.forEach(function (splitter) {
         var dragging = false;
         var startX = 0;
-        var start = { l: 1, m: 2, r: 1 };
+        var start = { l: 0, m: 0, r: 0 };
 
-        splitter.addEventListener("mousedown", function (e) {
-          dragging = true;
-          startX = e.clientX;
-          start = { l: colSizes.l, m: colSizes.m, r: colSizes.r };
-          splitter.classList.add("is-dragging");
-          document.body.style.cursor = "col-resize";
-          document.body.style.userSelect = "none";
-          e.preventDefault();
-        });
-
-        document.addEventListener("mousemove", function (e) {
+        var onMove = function (e) {
           if (!dragging) return;
           var dx = e.clientX - startX;
-          // Compute pixels-per-fr so divider tracks cursor 1:1.
-          var rect = layout.getBoundingClientRect();
-          var totalFr = start.l + start.m + start.r;
-          var splitterPx = 12; // two 6px splitters
-          var pxPerFr = (rect.width - splitterPx) / totalFr;
-          var deltaFr = dx / pxPerFr; // positive = dragging right
-          var nl, nm, nr;
+          var minL = minPx("--col-left-min", 220);
+          var minM = minPx("--col-middle-min", 160);
+          var minR = minPx("--col-right-min", 260);
+          var l = start.l;
+          var m = start.m;
+          var r = start.r;
           if (splitter.dataset.side === "left") {
-            // divider between left & middle: drag right → divider moves right → left grows, middle shrinks
-            nl = Math.max(0.5, start.l + deltaFr);
-            var leftChange = nl - start.l; // positive = left grew
-            nm = Math.max(0.5, start.m - leftChange);
-            nr = start.r;
+            // divider between left & middle: drag right → left grows, middle shrinks
+            var newL = Math.min(Math.max(l + dx, minL), l + m - minM);
+            m = l + m - newL;
+            l = newL;
           } else {
-            // divider between middle & right: drag right → divider moves right → middle grows, right shrinks
-            nr = Math.max(0.5, start.r - deltaFr);
-            var rightChange = start.r - nr; // positive = right shrank
-            nm = Math.max(0.5, start.m + rightChange);
-            nl = start.l;
+            // divider between middle & right: drag right → middle grows, right shrinks
+            var newR = Math.min(Math.max(r - dx, minR), r + m - minM);
+            m = r + m - newR;
+            r = newR;
           }
-          applySizes(nl, nm, nr);
-        });
+          applyPx(l, m, r);
+        };
 
-        document.addEventListener("mouseup", function () {
+        var endDrag = function () {
           if (!dragging) return;
           dragging = false;
           splitter.classList.remove("is-dragging");
           document.body.style.cursor = "";
           document.body.style.userSelect = "";
+          document.removeEventListener("pointermove", onMove);
+          document.removeEventListener("pointerup", endDrag);
+          document.removeEventListener("pointercancel", endDrag);
+          saveColumns();
+        };
+
+        splitter.addEventListener("pointerdown", function (e) {
+          if (e.button && e.button !== 0) return;
+          dragging = true;
+          startX = e.clientX;
+          start = {
+            l: widthOf(leftCol),
+            m: widthOf(middleCol),
+            r: widthOf(rightCol)
+          };
+          splitter.classList.add("is-dragging");
+          document.body.style.cursor = "col-resize";
+          document.body.style.userSelect = "none";
+          try { splitter.setPointerCapture(e.pointerId); } catch (err) {}
+          document.addEventListener("pointermove", onMove);
+          document.addEventListener("pointerup", endDrag);
+          document.addEventListener("pointercancel", endDrag);
+          e.preventDefault();
+        });
+
+        // Double-click a divider to restore the default 1 : 2 : 1 layout.
+        splitter.addEventListener("dblclick", function () {
+          try { localStorage.removeItem(storageKey); } catch (err) {}
+          root.style.removeProperty("--col-left");
+          root.style.removeProperty("--col-middle");
+          root.style.removeProperty("--col-right");
         });
       });
     };
@@ -2040,7 +2123,7 @@ def _position_tool_buttons(position: int, *, include_letter_boxes: bool = True) 
         '        <span class="posting-group-label">Application documents</span>\n'
         '        <div class="posting-action-buttons">\n'
         f"{boxes}"
-        f'          <button class="primary"{tailor_id} name="action" value="tailor" formtarget="_blank">Tailor selected</button>\n'
+        f'          <button class="primary"{tailor_id} name="action" value="tailor" formtarget="_blank" title="Tailor selected application documents">✂️</button>\n'
         f'          <button name="action" value="check_tailored" formtarget="_blank" title="Read-only check for tailored files that already exist for this job.">Check tailored files (read-only)</button>\n'
         "        </div>\n"
         "      </section>\n"
@@ -2050,11 +2133,6 @@ def _position_tool_buttons(position: int, *, include_letter_boxes: bool = True) 
         f'          <button{note_id} name="action" value="note" formtarget="_blank">Create/update job note (j)</button>\n'
         f'          <button name="action" value="note_applied" formtarget="_blank">Mark applied + include cover letter</button>\n'
         f'          <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>\n'
-        "        </div>\n"
-        "      </section>\n"
-        '      <section class="posting-action-group research-group">\n'
-        '        <span class="posting-group-label">Research</span>\n'
-        '        <div class="posting-action-buttons">\n'
         f'          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>\n'
         "        </div>\n"
         "      </section>\n"
@@ -2868,11 +2946,6 @@ def render_review(
         else "📦 Archive + open next (z)"
     )
     open_href = deep or link or "#"
-    web_btn = (
-        f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer" title="Open this post in Telegram">🔗</a>'
-        if link and deep
-        else ""
-    )
     previous_href = (
         _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=previous_id)
         if previous_id is not None
@@ -2996,7 +3069,6 @@ def render_review(
     <span class="action-group-label">Review and navigation</span>
     <div class="action-buttons">
       <a class="btn primary" id="act-open" href="{_e(open_href)}" title="Open job in Telegram (o / Enter)">🔗</a>
-      {web_btn}
       {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next_open", label="⏭️", button_id="act-n", kind="accent", title="Skip this job and open the next one (n)")}
       {previous_button}
       {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next", label="➡️", button_id="act-gt", title="Go to the next job (+)")}
@@ -3181,14 +3253,38 @@ def render_review(
         )
     body = f"""
 <div class="review-layout">
-  <div class="review-left">
+  <div class="review-tabs-fullwidth">
     <nav class="view-tabs" aria-label="Job lists">{tabs}
       <span class="view-position">{index} of {total} · ID { _e(row_id) }</span>
     </nav>
+  </div>
+  <div class="review-left">
     {similar_info}{skills_info}
     {notice}
     <div class="card job-controls">
       {actions}
+    </div>
+    <div class="card job-details">
+      <div class="row job-heading">
+        <span class="channel">{_e(_value(row, "chat_title"))}</span>
+        {apply_chip}
+        {_badges(entry)}
+        {similar_controls}
+      </div>
+      <dl class="meta" style="margin-top:12px">
+        <dt>matched rules</dt><dd>{_e(_value(row, "matched"))}</dd>
+        <dt>match score</dt><dd>{score_display} <span class="sub">profile fit, not hiring odds</span></dd>
+        <dt>deadline</dt><dd>{_deadline_cell(_value(row, "deadline", None))}</dd>
+        <dt>remind by</dt><dd>{reminder_display}</dd>
+        {similar_meta}
+        <dt>posted</dt><dd>{_e(posted)}</dd>
+        {trashed_at}
+        <dt>telegram</dt><dd>{f'<a href="{_e(link)}" target="_blank" rel="noreferrer">{_e(link)}</a>' if link else '(no stored link)'}</dd>
+        <dt>row id</dt><dd><code>{_e(row_id)}</code> · message #{_e(_value(row, "message_id"))}</dd>
+      </dl>
+      {deadline_editor}
+      {reminder_editor}
+      {show_block}
     </div>
   </div>
   <div class="review-splitter" data-side="left"></div>
