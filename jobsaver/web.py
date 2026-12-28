@@ -115,6 +115,50 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
 .view-tabs .btn.active-filter { background: #1f6feb; border-color: #5595ff; color: #fff;
   box-shadow: 0 0 0 2px rgb(31 111 235 / 20%); font-weight: 650; }
 .view-tabs .btn.active-filter:hover { background: #2a7cf5; }
+.view-tabs .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  position: relative;
+}
+.view-tabs .btn .tab-icon { font-size: 15px; line-height: 1; }
+.view-tabs .btn .tab-text {
+  display: inline-block;
+  opacity: 0;
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  transition: opacity 0.14s ease, max-width 0.14s ease, margin-left 0.14s ease;
+  margin-left: 0;
+  font-size: inherit;
+}
+.view-tabs .btn:hover .tab-text,
+.view-tabs .btn.active-filter .tab-text {
+  opacity: 1;
+  max-width: 400px;
+  margin-left: 6px;
+}
+.view-tabs .btn {
+  padding-right: 26px;
+}
+.tab-badge {
+  position: absolute;
+  top: -6px;
+  right: -7px;
+  min-width: 20px;
+  height: 20px;
+  line-height: 20px;
+  text-align: center;
+  border-radius: 10px;
+  background: #e05540;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 0 0 1px #191d22;
+  border: 1px solid #e05540;
+}
+.tab-badge.zero { display: none; }
+.tab-badge.active { background: #1f6feb; border-color: #5595ff; }
 .view-position { margin-left: auto; align-self: center; color: #8f99a4; font-size: 12.5px; }
 .filter-panel { background: #191d22; border: 1px solid #303741; border-radius: 10px;
   padding: 14px; margin: 0 0 16px; }
@@ -1017,7 +1061,6 @@ def _badges(entry: Mapping[str, Any]) -> str:
 
 
 def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: bool = False, in_person_count: int = 0, ready_to_apply_count: int = 0, active_runs_count: int = 0) -> bytes:
-    in_person_label = "In person" + (f" ({in_person_count})" if in_person_count else "")
     runs_label = "Active runs" + (f" ({active_runs_count})" if active_runs_count else "")
     tailor_status = tailor_models.status_payload()
     tailor_label = tailor_models.status_summary(tailor_status)
@@ -1031,8 +1074,6 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
 <header>
   <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
   <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
-  <a class="btn" href="{_e(_in_person_query(token))}">{_e(in_person_label)}</a>
-  <a class="btn" href="{_e(_ready_to_apply_query(token))}">{_e("Ready to apply" + (f" ({ready_to_apply_count})" if ready_to_apply_count else ""))}</a>
   <a class="btn" href="/runs?{urlencode({'t': token})}">{_e(runs_label)}</a>
   <a class="btn" href="{_e(tailor_href)}">Tailor models</a>
   <a class="chip {_e(tailor_class)}" id="tailor-status" href="{_e(tailor_href)}"
@@ -1532,11 +1573,25 @@ def _view_tabs(
     ready_to_apply_count: int = 0,
     other_count: int = 0,
     skills_count: int = 0,
+    active_count: int = 0,
 ) -> str:
     active = "btn active-filter"
     normal = "btn"
 
-    def tab(target_view: str, label: str) -> str:
+    def _icon_text(label: str) -> tuple[str, str]:
+        """Split an emoji icon from its label text on the first space."""
+        parts = str(label).split(" ", 1)
+        if len(parts) == 2:
+            return parts[0], parts[1]
+        return "", str(label)
+
+    def _badge(count: int, is_active: bool = False) -> str:
+        if count <= 0:
+            return '<span class="tab-badge zero">0</span>'
+        cls = "tab-badge" + (" active" if is_active else "")
+        return f'<span class="{cls}">{count}</span>'
+
+    def tab(target_view: str, label: str, count: int = 0) -> str:
         is_current = view == target_view
         classes = active if is_current else normal
         href = _review_query(
@@ -1544,7 +1599,23 @@ def _view_tabs(
             include_tailored=include_tailored,
         )
         current = ' aria-current="page"' if is_current else ""
-        return f'<a class="{classes}" href="{_e(href)}"{current}>{_e(label)}</a>'
+        icon, text = _icon_text(label)
+        text_html = f'<span class="tab-text">{_e(text)}</span>' if text else ""
+        badge_html = _badge(count, is_current)
+        return (
+            f'<a class="{classes}" href="{_e(href)}"{current}>'
+            f'<span class="tab-icon">{_e(icon)}</span>{badge_html}{text_html}</a>'
+        )
+
+    def icon_link(cls: str, href: str, label: str, current_attr: str, count: int = 0) -> str:
+        icon, text = _icon_text(label)
+        text_html = f'<span class="tab-text">{_e(text)}</span>' if text else ""
+        current = f' aria-current="page"' if current_attr else ""
+        badge_html = _badge(count, bool(current_attr))
+        return (
+            f'<a class="{cls}" href="{_e(href)}"{current}>'
+            f'<span class="tab-icon">{_e(icon)}</span>{badge_html}{text_html}</a>'
+        )
 
     focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
     focus_current = view == "focus"
@@ -1562,15 +1633,15 @@ def _view_tabs(
     ready_current_attr = ' aria-current="page"' if ready_current else ""
     return " ".join(
         [
-            tab("active", "Active"),
-            tab("other", f"Other opportunities ({other_count})"),
-            tab("skills", f"Skills roadmap ({skills_count})"),
-            tab("archive", f"Archive ({total_archived})"),
-            f'<a class="{focus_class}" href="{_e(focus_href)}"{focus_current_attr}>{_e(focus_label)}</a>',
-            tab("similar", f"Similar hidden ({similar_count})"),
-            f'<a class="{in_person_class}" href="{_e(_in_person_query(token))}"{in_person_current_attr}>In person ({in_person_count})</a>',
-            f'<a class="{ready_class}" href="{_e(_ready_to_apply_query(token))}"{ready_current_attr}>Ready to apply ({ready_to_apply_count})</a>',
-            tab("trash", f"Trash ({total_trashed})"),
+            tab("active", "📋 Active", active_count),
+            tab("other", f"🗄️ Other opportunities ({other_count})", other_count),
+            tab("skills", f"🎯 Skills roadmap ({skills_count})", skills_count),
+            tab("archive", f"📦 Archive ({total_archived})", total_archived),
+            icon_link(focus_class, focus_href, f"🎯 {focus_label}", focus_current_attr, focus_count),
+            tab("similar", f"🔍 Similar hidden ({similar_count})", similar_count),
+            icon_link(in_person_class, _in_person_query(token), f"🚶 In person ({in_person_count})", in_person_current_attr, in_person_count),
+            icon_link(ready_class, _ready_to_apply_query(token), f"✅ Ready to apply ({ready_to_apply_count})", ready_current_attr, ready_to_apply_count),
+            tab("trash", f"🗑️ Trash ({total_trashed})", total_trashed),
         ]
     )
 
@@ -2129,6 +2200,7 @@ def _action_form(
     kind: str = "",
     confirm: str = "",
     hidden: str = "",
+    title: str = "",
 ) -> str:
     classes = kind.split()
     form_classes = [name for name in classes if name.endswith("-actions")]
@@ -2136,11 +2208,12 @@ def _action_form(
     form_attrs = f' class="{" ".join(form_classes)}"' if form_classes else ""
     button_attrs = f' class="{" ".join(button_classes)}"' if button_classes else ""
     onsubmit = f' onsubmit="return confirm(\'{_e(confirm)}\')"' if confirm else ""
+    title_attr = f' title="{_e(title)}"' if title else ""
     return f"""
 <form method="post" action="/job/{_e(row_id)}/action"{form_attrs}{onsubmit}>
   {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
   {hidden}
-  <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}">{_e(label)}</button>
+  <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}"{title_attr}>{_e(label)}</button>
 </form>"""
 
 
@@ -2484,6 +2557,7 @@ def render_review(
         ready_to_apply_count=ready_to_apply_count,
         other_count=other_count,
         skills_count=skills_count,
+        active_count=total_saved,
     )
     undo_ids = _parse_undo_ids(undo_id)
     undo_hidden = (
@@ -2550,11 +2624,10 @@ def render_review(
 <form class="search" method="post" action="/cleanup/overdue">
   {_token_input(token)}
   <input type="hidden" name="view" value="active">
-  <label for="overdue-weeks">Deadline passed by at least</label>
-  <input id="overdue-weeks" type="number" name="weeks" value="2" min="1" max="520" required style="width:5em">
-  <span>weeks</span>
+  <label for="overdue-date">Trash jobs with deadline before</label>
+  <input id="overdue-date" type="date" name="deadline_before" value="{_e(today)}" required style="width:12em">
   <button class="danger" type="submit">Move overdue jobs to Trash</button>
-  <span class="sub">Applies to all active jobs, regardless of the current search filters.</span>
+  <span class="sub">Deletes jobs whose deadline is earlier than the chosen date. Skills roadmap and Other opportunities are kept safe.</span>
 </form>
 """
 
@@ -2643,37 +2716,37 @@ def render_review(
     elif apply_mode == "in_person":
         apply_mode_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="set_online", label="Mark as online application",
+            action="set_online", label="💻 Mark as online application",
             button_id="act-apply-mode", kind="accent",
         )
     elif also_in_person:
         apply_mode_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="clear_in_person", label="Remove from in-person list",
+            action="clear_in_person", label="🚶 Remove from in-person list",
             button_id="act-apply-mode", kind="accent",
         )
     else:
         apply_mode_control = (
             _action_form(
                 row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                action="set_in_person", label="Mark as in-person application",
+                action="set_in_person", label="🚶 Mark as in-person application",
                 button_id="act-apply-mode", kind="accent",
             )
             + _action_form(
                 row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                action="also_in_person", label="Also list in person (keep online)",
+                action="also_in_person", label="🚶 Also list in person (keep online)",
                 button_id="act-apply-also", kind="accent",
             )
         )
     archive_label = (
-        "Restore this post only" if archived and has_similars
-        else "Restore + open next (z)" if archived
-        else "Archive this post only" if has_similars
-        else "Archive + open next (z)"
+        "📦 Restore this post only" if archived and has_similars
+        else "📦 Restore + open next (z)" if archived
+        else "📦 Archive this post only" if has_similars
+        else "📦 Archive + open next (z)"
     )
     open_href = deep or link or "#"
     web_btn = (
-        f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
+        f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer" title="Open this post in Telegram">🔗</a>'
         if link and deep
         else ""
     )
@@ -2683,26 +2756,26 @@ def render_review(
         else "#"
     )
     previous_button = (
-        f'<a class="btn" id="act-prev" href="{_e(previous_href)}">← Previous (-)</a>'
+        f'<a class="btn" id="act-prev" href="{_e(previous_href)}" title="Go to the previous job (-)">←</a>'
         if previous_id is not None
-        else '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">← Previous (-)</span>'
+        else '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default" title="No previous job">←</span>'
     )
     if trashed:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash_open", label="Restore + open next", button_id="act-x", kind="success")
-            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d", kind="success")
+            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash_open", label="🔄 Restore + open next", button_id="act-x", kind="success")
+            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash", label="🔄 Restore this post only" if has_similars else "🔄 Restore", button_id="act-d", kind="success")
         )
         archive_control = ""
     else:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
-            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete", label="Trash this post only" if has_similars else "Trash (d)", button_id="act-d", kind="danger")
+            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete_open", label="🗑️ Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
+            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete", label="🗑️ Trash this post only" if has_similars else "🗑️ Trash (d)", button_id="act-d", kind="danger")
         )
         archive_control = _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action=archive_action, label=archive_label, button_id="act-z", kind="success")
     focused = bool(_value(row, "focus_at", None))
     focus_control = "" if trashed else _action_form(
         row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="toggle_focus",
-        label="Remove from Focus (f)" if focused else "Add to Focus (f)",
+        label="📌 Remove from Focus (f)" if focused else "📌 Add to Focus (f)",
         button_id="act-focus", kind="accent",
     )
     row_is_other = bool(_value(row, "other_at", None))
@@ -2711,13 +2784,13 @@ def render_review(
     elif row_is_other:
         other_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="unmark_other", label="Move back to Active",
+            action="unmark_other", label="Move back to Active 📋",
             button_id="act-other", kind="accent",
         )
     else:
         other_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="mark_other", label="Move to Other opportunities",
+            action="mark_other", label="Move to Other opportunities 🗄️",
             button_id="act-other", kind="accent",
         )
     row_is_skills = bool(_value(row, "skills_at", None))
@@ -2726,13 +2799,13 @@ def render_review(
     elif row_is_skills:
         skills_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="unmark_skills", label="Remove from skills roadmap",
+            action="unmark_skills", label="Remove from skills roadmap 🎯",
             button_id="act-skills", kind="accent",
         )
     else:
         skills_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="mark_skills", label="Save for skills roadmap",
+            action="mark_skills", label="Save for skills roadmap 🎯",
             button_id="act-skills", kind="accent",
         )
     similarity_control = ""
@@ -2799,14 +2872,14 @@ def render_review(
   <section class="action-group navigation-group">
     <span class="action-group-label">Review and navigation</span>
     <div class="action-buttons">
-      <a class="btn primary" id="act-open" href="{_e(open_href)}">Open job (o / Enter)</a>
+      <a class="btn primary" id="act-open" href="{_e(open_href)}" title="Open job in Telegram (o / Enter)">🔗</a>
       {web_btn}
-      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next_open", label="Skip + open next (n)", button_id="act-n", kind="accent")}
+      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next_open", label="⏭️", button_id="act-n", kind="accent", title="Skip this job and open the next one (n)")}
       {previous_button}
-      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next", label="Next (+)", button_id="act-gt")}
-      <button type="button" id="act-s">Show text (s)</button>
-      <button type="button" id="act-p">Paste a post (p)</button>
-      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, done=True))}">Quit (q)</a>
+      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next", label="➡️", button_id="act-gt", title="Go to the next job (+)")}
+      <button type="button" id="act-s" title="Show the saved posting text (s)">📄</button>
+      <button type="button" id="act-p" title="Paste a job posting into the editor (p)">📋</button>
+      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, done=True))}" title="Quit review (q)">🚪</a>
     </div>
   </section>
   {status_group}
@@ -3130,6 +3203,7 @@ def render_in_person(
         in_person_count=in_person_count,
         other_count=other_count,
         skills_count=skills_count,
+        active_count=total_saved,
     )
     notice = (
         f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
@@ -3319,14 +3393,14 @@ def render_in_person(
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="{'unmark_other' if _value(row, 'other_at', None) else 'mark_other'}">{'Move back to Active' if _value(row, 'other_at', None) else 'Move to Other opportunities'}</button>
+  <button name="action" value="{'unmark_other' if _value(row, 'other_at', None) else 'mark_other'}">{'Move back to Active 📋' if _value(row, 'other_at', None) else 'Move to Other opportunities 🗄️'}</button>
 </form>'''
         skills_button = f'''
 <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="{'unmark_skills' if _value(row, 'skills_at', None) else 'mark_skills'}">{'Remove from skills roadmap' if _value(row, 'skills_at', None) else 'Save for skills roadmap'}</button>
+  <button name="action" value="{'unmark_skills' if _value(row, 'skills_at', None) else 'mark_skills'}">{'Remove from skills roadmap 🎯' if _value(row, 'skills_at', None) else 'Save for skills roadmap 🎯'}</button>
 </form>'''
         # Drop a job the user no longer wants to apply for.  Same Trash action
         # as the review page (it also removes the tailored files), but it
@@ -3459,6 +3533,7 @@ def render_ready_to_apply(
         ready_to_apply_count=ready_to_apply_count,
         other_count=other_count,
         skills_count=skills_count,
+        active_count=total_saved,
     )
     notice = (
         f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
@@ -3682,7 +3757,7 @@ def render_ready_to_apply(
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
             f'<button name="action" value="{"unmark_skills" if _value(row, "skills_at", None) else "mark_skills"}">'
-            f'{"Remove from skills roadmap" if _value(row, "skills_at", None) else "Save for skills roadmap"}</button>'
+            f'{"Remove from skills roadmap 🎯" if _value(row, "skills_at", None) else "Save for skills roadmap 🎯"}</button>'
             '</form>'
         )
         cards.append(f'''
@@ -5676,21 +5751,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "msg": msg, "copied": copied, "target_dir": target_dir})
 
     def _cleanup_overdue(self, form: Mapping[str, str], token: str) -> None:
+        deadline_before = (form.get("deadline_before") or "").strip()
         try:
-            weeks = int(form.get("weeks", "2"))
+            cutoff = date.fromisoformat(deadline_before).isoformat() if deadline_before else ""
         except ValueError:
-            self._error_page(400, "Enter a whole number of weeks (1–520).", token)
+            self._error_page(400, "Choose a valid date.", token)
             return
-        if not 1 <= weeks <= 520:
-            self._error_page(400, "Choose a duration between 1 and 520 weeks.", token)
+        if not cutoff:
+            self._error_page(400, "Choose a date before which to trash overdue jobs.", token)
             return
-        today = datetime.now(self.server.config.scan.tz).date()
-        cutoff = (today - timedelta(weeks=weeks)).isoformat()
         with self._store() as store:
             moved = store.trash_overdue(cutoff)
         message = (
             f"Moved {moved} overdue job{'s' if moved != 1 else ''} to Trash "
-            f"(deadline at least {weeks} weeks ago; through {cutoff})."
+            f"(deadline before {cutoff})."
         )
         destination = _review_query(token, view="active")
         self._json(200, {"ok": True, "msg": message, "redirect": destination + "&" + urlencode({"msg": message})})

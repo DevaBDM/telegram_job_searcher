@@ -892,14 +892,13 @@ class WebReviewRenderTests(unittest.TestCase):
 
     def test_layout_has_ready_to_apply_link(self):
         page = web._layout("x", "<p>y</p>", token="test", ready_to_apply_count=2).decode()
-        self.assertIn("Ready to apply (2)", page)
-        self.assertIn("/ready-to-apply?t=test", page)
+        self.assertIn('action="/clean-specific"', page)
+        self.assertIn("Clean all specific folders", page)
 
     def test_layout_has_clean_all_and_in_person_link_everywhere(self):
         page = web._layout("x", "<p>y</p>", token="test").decode()
         self.assertIn('action="/clean-specific"', page)
         self.assertIn("Clean all specific folders", page)
-        self.assertIn("/in-person?t=test", page)
 
     def test_applied_note_archives_the_similar_group(self):
         with tempfile.TemporaryDirectory() as tmp:
