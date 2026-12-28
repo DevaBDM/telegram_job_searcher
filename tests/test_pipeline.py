@@ -3862,11 +3862,13 @@ class OpenByLinkTests(TempWork):
             self.code, self.payload = code, payload
 
     def _make_saved_row(self, row_id, chat_id, message_id, link, view="active",
-                        archived_at=None, deleted_at=None):
+                        archived_at=None, deleted_at=None, other_at=None,
+                        skills_at=None):
         return {
             "id": row_id, "chat_id": chat_id, "message_id": message_id,
             "chat_title": "Alpha", "link": link,
             "archived_at": archived_at, "deleted_at": deleted_at,
+            "other_at": other_at, "skills_at": skills_at,
         }
 
     def _make_audit_row(self, audit_id, chat_id, message_id, link):
@@ -3898,6 +3900,30 @@ class OpenByLinkTests(TempWork):
         payload = fake.payload
         self.assertTrue(payload["ok"])
         self.assertIn("view=archive", payload["redirect"])
+        self.assertIn("id=42", payload["redirect"])
+
+    def test_open_by_link_finds_other_opportunity_job(self):
+        link = "https://t.me/alpha/7"
+        row = self._make_saved_row(42, -1001, 7, link, view="other",
+                                   other_at="2026-12-20T10:00:00")
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[row]))
+        web.ReviewHandler._open_by_link(fake, {"link": link, "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 200)
+        payload = fake.payload
+        self.assertTrue(payload["ok"])
+        self.assertIn("view=other", payload["redirect"])
+        self.assertIn("id=42", payload["redirect"])
+
+    def test_open_by_link_finds_skills_roadmap_job(self):
+        link = "https://t.me/alpha/7"
+        row = self._make_saved_row(42, -1001, 7, link, view="skills",
+                                   skills_at="2026-12-20T10:00:00")
+        fake = self.FakeHandler(self.FakeStore(saved_rows=[row]))
+        web.ReviewHandler._open_by_link(fake, {"link": link, "t": "tok"}, "tok")
+        self.assertEqual(fake.code, 200)
+        payload = fake.payload
+        self.assertTrue(payload["ok"])
+        self.assertIn("view=skills", payload["redirect"])
         self.assertIn("id=42", payload["redirect"])
 
     def test_open_by_link_finds_trashed_job(self):
@@ -3936,6 +3962,716 @@ class OpenByLinkTests(TempWork):
         web.ReviewHandler._open_by_link(fake, {"link": "", "t": "tok"}, "tok")
         self.assertEqual(fake.code, 400)
         self.assertFalse(fake.payload["ok"])
+
+
+class OtherOpportunitiesTests(TempWork):
+    """Posts parked in Other opportunities keep a separate tab and behave
+    like active jobs for tailoring, in person, online and open."""
+
+    class FakeHandler:
+        _queue = web.ReviewHandler._queue
+        _view_ids = web.ReviewHandler._view_ids
+        _neighbor_from_ids = staticmethod(web.ReviewHandler._neighbor_from_ids)
+        _stay_or_next = web.ReviewHandler._stay_or_next
+
+        def __init__(self, database):
+            self.database = database
+            self.code = None
+            self.payload = None
+
+        def _row(self, row_id):
+            with Store(self.database) as store:
+                try:
+                    return store.get_retained(int(row_id))
+                except (TypeError, ValueError):
+                    return None
+
+        def _store(self):
+            return Store(self.database)
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+        def _error_page(self, code, message, token):
+            self.code, self.payload = code, {"error": message}
+
+    def _seed(self, count=2):
+        database = Path(self._tmp.name) / "jobs.sqlite3"
+        with Store(database) as store:
+            for index in range(1, count + 1):
+                store.record_saved(
+                    chat_id=-1, chat_title="Alpha", message_id=index,
+                    message_date=None, matched=[], mode="copy",
+                    link=f"https://t.me/alpha/{index}",
+                )
+            rows = [dict(row) for row in store.review_jobs()]
+        return database, rows
+
+    @staticmethod
+    def _query_value(redirect, key):
+        from urllib.parse import parse_qs, urlparse
+
+        values = parse_qs(urlparse(redirect).query).get(key)
+        return values[0] if values else ""
+
+    @staticmethod
+    def _redirect_id(redirect):
+        from urllib.parse import parse_qs, urlparse
+
+        values = parse_qs(urlparse(redirect).query).get("id")
+        return int(values[0]) if values else None
+
+    @staticmethod
+    def _render_review(row, view="active", **kwargs):
+        return web.render_review(
+            row=row, token="test", view=view, query="", channel="",
+            deadline="", today="2026-11-25", index=1, total=1, upcoming=[],
+            previous_id=None, jobs=[row], entry={}, posting="",
+            telegram_text="", telegram_text_status="ready",
+            telegram_text_url="", auto_open=False, channels=[],
+            total_saved=1, total_archived=0, total_trashed=0,
+            other_count=1, **kwargs,
+        ).decode()
+
+    @staticmethod
+    def _row(**overrides):
+        row = {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Scholarship", "link": "https://t.me/alpha/7",
+            "apply_mode": None, "_similar_ids": [42],
+        }
+        row.update(overrides)
+        return row
+
+    def test_store_moves_post_between_active_and_other(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            self.assertTrue(store.set_other(target["chat_id"], target["message_id"], True))
+            self.assertEqual(store.count_other(), 1)
+            self.assertNotIn(
+                int(target["id"]), [int(r["id"]) for r in store.review_jobs()]
+            )
+            self.assertEqual(
+                [int(r["id"]) for r in store.other_jobs()], [int(target["id"])]
+            )
+            self.assertIn(
+                int(target["id"]),
+                [int(r["id"]) for r in store.ready_to_apply_jobs()],
+            )
+            self.assertTrue(store.set_other(target["chat_id"], target["message_id"], False))
+            self.assertEqual(store.count_other(), 0)
+            self.assertEqual(store.other_jobs(), [])
+            self.assertIn(
+                int(target["id"]), [int(r["id"]) for r in store.review_jobs()]
+            )
+
+    def test_trash_overdue_leaves_other_opportunities_alone(self):
+        database, rows = self._seed(3)
+        target = rows[0]
+        with Store(database) as store:
+            for row in rows:
+                store.update_deadline(row["chat_id"], row["message_id"], "2020-01-01")
+            store.set_other(target["chat_id"], target["message_id"], True)
+            self.assertEqual(store.trash_overdue("2026-01-01"), 2)
+            self.assertEqual(
+                [int(r["id"]) for r in store.other_jobs()], [int(target["id"])]
+            )
+            self.assertEqual(store.count_other(), 1)
+
+    def test_trashing_other_preserves_the_group_until_restored(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_other(target["chat_id"], target["message_id"], True)
+            store.delete_saved(target["chat_id"], target["message_id"])
+            self.assertEqual(store.count_other(), 0)
+            self.assertEqual(store.other_jobs(), [])
+            store.restore_deleted(target["chat_id"], target["message_id"])
+            self.assertEqual(store.count_other(), 1)
+            self.assertEqual(
+                [int(r["id"]) for r in store.other_jobs()], [int(target["id"])]
+            )
+
+    def test_archived_other_returns_to_other_when_restored(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_other(target["chat_id"], target["message_id"], True)
+            store.archive_saved(target["chat_id"], target["message_id"], True)
+            self.assertEqual(store.other_jobs(), [])
+            self.assertIn(
+                int(target["id"]),
+                [int(r["id"]) for r in store.review_jobs(archived=True)],
+            )
+            store.archive_saved(target["chat_id"], target["message_id"], False)
+            self.assertEqual(
+                [int(r["id"]) for r in store.other_jobs()], [int(target["id"])]
+            )
+
+    def test_other_queue_is_separate_and_keeps_tailored_posts_visible(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_other(target["chat_id"], target["message_id"], True)
+        artifact = Path(self._tmp.name) / "tailored.pdf"
+        artifact.write_bytes(b"%PDF-1.4")
+        state = {pipeline.state_key(target): {"artifacts": [str(artifact)]}}
+        fake = self.FakeHandler(database)
+        with patch.object(pipeline, "load_state", return_value=state):
+            active_rows, *_ = web.ReviewHandler._queue(fake, "active", "", "")
+            other_rows, *_ = web.ReviewHandler._queue(fake, "other", "", "")
+        self.assertEqual(
+            [int(r["id"]) for r in active_rows], [int(rows[1]["id"])]
+        )
+        self.assertEqual(
+            [int(r["id"]) for r in other_rows], [int(target["id"])]
+        )
+
+    def test_view_tabs_offer_other_opportunities_count(self):
+        tabs = web._view_tabs(token="tok", view="other", other_count=2)
+        self.assertIn("Other opportunities (2)", tabs)
+        self.assertIn("view=other", tabs)
+
+    def test_current_view_tab_is_highlighted_and_marked_current(self):
+        tabs = web._view_tabs(token="tok", view="other", other_count=1)
+        self.assertIn('class="btn active-filter"', tabs)
+        self.assertEqual(tabs.count('aria-current="page"'), 1)
+        active_anchor = tabs.split('class="btn active-filter"', 1)[1].split("</a>", 1)[0]
+        self.assertIn("view=other", active_anchor)
+        self.assertIn('aria-current="page"', active_anchor)
+        self.assertIn(".view-tabs .btn.active-filter", web.CSS)
+
+    def test_active_card_offers_move_to_other(self):
+        page = self._render_review(self._row())
+        self.assertIn("Move to Other opportunities", page)
+        self.assertIn('name="action" value="mark_other"', page)
+
+    def test_other_tab_card_offers_move_back_to_active(self):
+        row = self._row(other_at="2026-12-20T10:00:00")
+        page = self._render_review(row, view="other")
+        self.assertIn("Move back to Active", page)
+        self.assertIn('name="action" value="unmark_other"', page)
+        self.assertIn("Other opportunities (1)", page)
+
+    def test_archived_other_card_hides_both_other_buttons(self):
+        row = self._row(
+            other_at="2026-12-20T10:00:00",
+            archived_at="2026-12-21T10:00:00",
+        )
+        page = self._render_review(row, view="archive")
+        self.assertNotIn('name="action" value="mark_other"', page)
+        self.assertNotIn('name="action" value="unmark_other"', page)
+
+    def test_in_person_page_offers_move_to_other(self):
+        row = {
+            "id": 9, "chat_id": -1, "message_id": 2, "chat_title": "Alpha",
+            "deadline": "2026-12-01", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/2", "apply_mode": "in_person",
+            "matched": "Engineer", "archived_at": None, "other_at": None,
+        }
+        page = web.render_in_person(
+            token="test", rows=[row], in_person_count=1, other_count=1,
+            total_saved=1,
+        ).decode()
+        self.assertIn("Move to Other opportunities", page)
+        self.assertIn('name="action" value="mark_other"', page)
+
+    def test_mark_other_from_active_advances_to_next_card(self):
+        database, rows = self._seed(3)
+        target = rows[0]
+        before_ids = [int(r["id"]) for r in rows]
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "active", "q": "", "channel": "",
+                "filter_deadline": "", "action": "mark_other",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertIn("view=active", fake.payload["redirect"])
+        self.assertEqual(
+            self._redirect_id(fake.payload["redirect"]), before_ids[1]
+        )
+        with Store(database) as store:
+            self.assertEqual(store.count_other(), 1)
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["other_at"])
+
+    def test_unmark_other_from_other_view_advances_to_next_other_card(self):
+        database, rows = self._seed(3)
+        with Store(database) as store:
+            for row in rows[:2]:
+                store.set_other(row["chat_id"], row["message_id"], True)
+        fake = self.FakeHandler(database)
+        other_rows, *_ = web.ReviewHandler._queue(fake, "other", "", "")
+        before_ids = [int(r["id"]) for r in other_rows]
+        self.assertEqual(len(before_ids), 2)
+        web.ReviewHandler._action(
+            fake, f"/job/{before_ids[0]}/action",
+            {"view": "other", "action": "unmark_other"},
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertEqual(
+            self._redirect_id(fake.payload["redirect"]), before_ids[1]
+        )
+        with Store(database) as store:
+            self.assertEqual(len(store.other_jobs()), 1)
+            self.assertEqual(len(store.review_jobs()), 2)
+
+    def test_mark_other_from_in_person_returns_to_in_person_list(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_apply_mode(target["chat_id"], target["message_id"], "in_person")
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "in_person", "return_view": "in_person",
+                "action": "mark_other",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertTrue(fake.payload["redirect"].startswith("/in-person?"))
+        with Store(database) as store:
+            self.assertIn(
+                int(target["id"]),
+                [int(r["id"]) for r in store.in_person_jobs()],
+            )
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["other_at"])
+
+    def test_mark_other_from_ready_to_apply_returns_to_that_list(self):
+        database, rows = self._seed()
+        target = rows[0]
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "ready_to_apply", "return_view": "ready_to_apply",
+                "action": "mark_other",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertTrue(fake.payload["redirect"].startswith("/ready-to-apply?"))
+        with Store(database) as store:
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["other_at"])
+
+    def test_undo_trash_restores_to_other_tab(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_other(target["chat_id"], target["message_id"], True)
+            store.delete_saved(target["chat_id"], target["message_id"])
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "other", "q": "", "channel": "",
+                "filter_deadline": "", "action": "undo_trash",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertIn("view=other", fake.payload["redirect"])
+        with Store(database) as store:
+            self.assertEqual(
+                [int(r["id"]) for r in store.other_jobs()], [int(target["id"])]
+            )
+
+    def test_review_route_accepts_other_view(self):
+        _database, rows = self._seed()
+        row = rows[0]
+
+        class Fake:
+            captured = None
+
+            def _row(self, row_id):
+                return row if str(row_id) == str(row["id"]) else None
+
+            def _review_page(self, token, **kwargs):
+                self.captured = kwargs
+
+        fake = Fake()
+        web.ReviewHandler._review(fake, {"view": "other"}, "tok")
+        self.assertEqual(fake.captured["view"], "other")
+
+
+class SkillsRoadmapTests(TempWork):
+    """Posts saved for studying market skills live in a separate tab and stay
+    out of the application lists and overdue cleanup."""
+
+    class FakeHandler:
+        _queue = web.ReviewHandler._queue
+        _view_ids = web.ReviewHandler._view_ids
+        _neighbor_from_ids = staticmethod(web.ReviewHandler._neighbor_from_ids)
+        _stay_or_next = web.ReviewHandler._stay_or_next
+
+        def __init__(self, database):
+            self.database = database
+            self.code = None
+            self.payload = None
+
+        def _row(self, row_id):
+            with Store(self.database) as store:
+                try:
+                    return store.get_retained(int(row_id))
+                except (TypeError, ValueError):
+                    return None
+
+        def _store(self):
+            return Store(self.database)
+
+        def _json(self, code, payload):
+            self.code, self.payload = code, payload
+
+        def _error_page(self, code, message, token):
+            self.code, self.payload = code, {"error": message}
+
+    def _seed(self, count=2):
+        database = Path(self._tmp.name) / "jobs.sqlite3"
+        with Store(database) as store:
+            for index in range(1, count + 1):
+                store.record_saved(
+                    chat_id=-1, chat_title="Alpha", message_id=index,
+                    message_date=None, matched=[], mode="copy",
+                    link=f"https://t.me/alpha/{index}",
+                )
+            rows = [dict(row) for row in store.review_jobs()]
+        return database, rows
+
+    @staticmethod
+    def _redirect_id(redirect):
+        from urllib.parse import parse_qs, urlparse
+
+        values = parse_qs(urlparse(redirect).query).get("id")
+        return int(values[0]) if values else None
+
+    @staticmethod
+    def _render_review(row, view="active", **kwargs):
+        return web.render_review(
+            row=row, token="test", view=view, query="", channel="",
+            deadline="", today="2026-11-25", index=1, total=1, upcoming=[],
+            previous_id=None, jobs=[row], entry={}, posting="",
+            telegram_text="", telegram_text_status="ready",
+            telegram_text_url="", auto_open=False, channels=[],
+            total_saved=1, total_archived=0, total_trashed=0,
+            other_count=0, skills_count=1, **kwargs,
+        ).decode()
+
+    @staticmethod
+    def _row(**overrides):
+        row = {
+            "id": 42, "chat_id": -1001, "message_id": 7,
+            "chat_title": "Alpha Jobs", "deadline": None, "message_date": None,
+            "matched": "Python", "link": "https://t.me/alpha/7",
+            "apply_mode": None, "_similar_ids": [42],
+        }
+        row.update(overrides)
+        return row
+
+    def test_store_saves_skills_post_and_removes_it_from_application_lists(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            self.assertTrue(store.set_skills(target["chat_id"], target["message_id"], True))
+            self.assertEqual(store.count_skills(), 1)
+            self.assertEqual(
+                [int(r["id"]) for r in store.skills_jobs()], [int(target["id"])]
+            )
+            for listed in (
+                store.review_jobs(),
+                store.review_jobs(include_other=True),
+                store.other_jobs(),
+                store.ready_to_apply_jobs(),
+                store.in_person_jobs(),
+            ):
+                self.assertNotIn(
+                    int(target["id"]), [int(r["id"]) for r in listed]
+                )
+            self.assertEqual(store.count_other(), 0)
+            self.assertEqual(store.count_in_person(), 0)
+            self.assertTrue(store.set_skills(target["chat_id"], target["message_id"], False))
+            self.assertEqual(store.count_skills(), 0)
+            self.assertEqual(store.skills_jobs(), [])
+            self.assertIn(
+                int(target["id"]), [int(r["id"]) for r in store.review_jobs()]
+            )
+
+    def test_other_and_skills_groups_replace_each_other(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_other(target["chat_id"], target["message_id"], True)
+            store.set_skills(target["chat_id"], target["message_id"], True)
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["skills_at"])
+            self.assertIsNone(row["other_at"])
+            self.assertEqual(store.other_jobs(), [])
+            store.set_other(target["chat_id"], target["message_id"], True)
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["other_at"])
+            self.assertIsNone(row["skills_at"])
+            self.assertEqual(store.skills_jobs(), [])
+
+    def test_trash_overdue_leaves_skills_roadmap_posts_alone(self):
+        database, rows = self._seed(3)
+        target = rows[0]
+        with Store(database) as store:
+            for row in rows:
+                store.update_deadline(row["chat_id"], row["message_id"], "2020-01-01")
+            store.set_skills(target["chat_id"], target["message_id"], True)
+            self.assertEqual(store.trash_overdue("2026-01-01"), 2)
+            self.assertEqual(
+                [int(r["id"]) for r in store.skills_jobs()], [int(target["id"])]
+            )
+            self.assertEqual(store.count_skills(), 1)
+
+    def test_trashing_skills_preserves_group_until_restored(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_skills(target["chat_id"], target["message_id"], True)
+            store.delete_saved(target["chat_id"], target["message_id"])
+            self.assertEqual(store.count_skills(), 0)
+            self.assertEqual(store.skills_jobs(), [])
+            store.restore_deleted(target["chat_id"], target["message_id"])
+            self.assertEqual(store.count_skills(), 1)
+            self.assertEqual(
+                [int(r["id"]) for r in store.skills_jobs()], [int(target["id"])]
+            )
+
+    def test_archived_skills_returns_to_skills_when_restored(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_skills(target["chat_id"], target["message_id"], True)
+            store.archive_saved(target["chat_id"], target["message_id"], True)
+            self.assertEqual(store.skills_jobs(), [])
+            self.assertIn(
+                int(target["id"]),
+                [int(r["id"]) for r in store.review_jobs(archived=True)],
+            )
+            store.archive_saved(target["chat_id"], target["message_id"], False)
+            self.assertEqual(
+                [int(r["id"]) for r in store.skills_jobs()], [int(target["id"])]
+            )
+
+    def test_skills_queue_is_separate_and_keeps_tailored_posts_visible(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_skills(target["chat_id"], target["message_id"], True)
+        artifact = Path(self._tmp.name) / "tailored.pdf"
+        artifact.write_bytes(b"%PDF-1.4")
+        state = {pipeline.state_key(target): {"artifacts": [str(artifact)]}}
+        fake = self.FakeHandler(database)
+        with patch.object(pipeline, "load_state", return_value=state):
+            active_rows, *_ = web.ReviewHandler._queue(fake, "active", "", "")
+            skills_rows, *_ = web.ReviewHandler._queue(fake, "skills", "", "")
+        self.assertEqual(
+            [int(r["id"]) for r in active_rows], [int(rows[1]["id"])]
+        )
+        self.assertEqual(
+            [int(r["id"]) for r in skills_rows], [int(target["id"])]
+        )
+
+    def test_view_tabs_offer_skills_roadmap_count(self):
+        tabs = web._view_tabs(token="tok", view="skills", skills_count=2)
+        self.assertIn("Skills roadmap (2)", tabs)
+        self.assertIn("view=skills", tabs)
+        self.assertIn('class="btn active-filter"', tabs)
+        active_anchor = tabs.split('class="btn active-filter"', 1)[1].split("</a>", 1)[0]
+        self.assertIn("view=skills", active_anchor)
+        self.assertIn('aria-current="page"', active_anchor)
+
+    def test_active_card_offers_save_for_skills_roadmap(self):
+        page = self._render_review(self._row())
+        self.assertIn("Save for skills roadmap", page)
+        self.assertIn('name="action" value="mark_skills"', page)
+        self.assertIn("Skills roadmap (1)", page)
+
+    def test_skills_tab_card_offers_remove_from_roadmap(self):
+        row = self._row(skills_at="2026-12-20T10:00:00")
+        page = self._render_review(row, view="skills")
+        self.assertIn("Remove from skills roadmap", page)
+        self.assertIn('name="action" value="unmark_skills"', page)
+        self.assertIn("Posts saved here are kept for studying market skills", page)
+
+    def test_archived_skills_card_hides_skills_button(self):
+        row = self._row(
+            skills_at="2026-12-20T10:00:00",
+            archived_at="2026-12-21T10:00:00",
+        )
+        page = self._render_review(row, view="archive")
+        self.assertNotIn('name="action" value="mark_skills"', page)
+        self.assertNotIn('name="action" value="unmark_skills"', page)
+
+    def test_in_person_page_offers_save_for_skills_roadmap(self):
+        row = {
+            "id": 9, "chat_id": -1, "message_id": 2, "chat_title": "Alpha",
+            "deadline": "2026-12-01", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/2", "apply_mode": "in_person",
+            "matched": "Engineer", "archived_at": None, "other_at": None,
+            "skills_at": None,
+        }
+        page = web.render_in_person(
+            token="test", rows=[row], in_person_count=1, skills_count=1,
+            total_saved=1,
+        ).decode()
+        self.assertIn("Save for skills roadmap", page)
+        self.assertIn('name="action" value="mark_skills"', page)
+
+    def test_ready_to_apply_page_offers_save_for_skills_roadmap(self):
+        row = {
+            "id": 11, "chat_id": -1, "message_id": 3, "chat_title": "Alpha",
+            "deadline": "2026-12-05", "message_date": "2026-11-20T00:00:00+00:00",
+            "link": "https://t.me/alpha/3", "apply_mode": "email",
+            "apply_email": "hr@example.com", "matched": "Engineer",
+            "in_person": 0, "archived_at": None, "other_at": None,
+            "skills_at": None,
+        }
+        page = web.render_ready_to_apply(
+            token="test", rows=[row], ready_to_apply_count=1, skills_count=1,
+            total_saved=1,
+        ).decode()
+        self.assertIn("Save for skills roadmap", page)
+        self.assertIn('name="action" value="mark_skills"', page)
+
+    def test_mark_skills_from_active_advances_to_next_card(self):
+        database, rows = self._seed(3)
+        target = rows[0]
+        before_ids = [int(r["id"]) for r in rows]
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "active", "q": "", "channel": "",
+                "filter_deadline": "", "action": "mark_skills",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertIn("view=active", fake.payload["redirect"])
+        self.assertEqual(
+            self._redirect_id(fake.payload["redirect"]), before_ids[1]
+        )
+        with Store(database) as store:
+            self.assertEqual(store.count_skills(), 1)
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["skills_at"])
+
+    def test_unmark_skills_from_skills_view_advances_to_next_card(self):
+        database, rows = self._seed(3)
+        with Store(database) as store:
+            for row in rows[:2]:
+                store.set_skills(row["chat_id"], row["message_id"], True)
+        fake = self.FakeHandler(database)
+        skills_rows, *_ = web.ReviewHandler._queue(fake, "skills", "", "")
+        before_ids = [int(r["id"]) for r in skills_rows]
+        self.assertEqual(len(before_ids), 2)
+        web.ReviewHandler._action(
+            fake, f"/job/{before_ids[0]}/action",
+            {"view": "skills", "action": "unmark_skills"},
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertIn("view=skills", fake.payload["redirect"])
+        self.assertEqual(
+            self._redirect_id(fake.payload["redirect"]), before_ids[1]
+        )
+        with Store(database) as store:
+            self.assertEqual(len(store.skills_jobs()), 1)
+            self.assertEqual(len(store.review_jobs()), 2)
+
+    def test_mark_skills_from_in_person_returns_to_in_person_list(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_apply_mode(target["chat_id"], target["message_id"], "in_person")
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "in_person", "return_view": "in_person",
+                "action": "mark_skills",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertTrue(fake.payload["redirect"].startswith("/in-person?"))
+        with Store(database) as store:
+            self.assertNotIn(
+                int(target["id"]),
+                [int(r["id"]) for r in store.in_person_jobs()],
+            )
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["skills_at"])
+
+    def test_mark_skills_from_ready_to_apply_returns_to_that_list(self):
+        database, rows = self._seed()
+        target = rows[0]
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "ready_to_apply", "return_view": "ready_to_apply",
+                "action": "mark_skills",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertTrue(fake.payload["redirect"].startswith("/ready-to-apply?"))
+        with Store(database) as store:
+            row = store.find_saved(target["chat_id"], target["message_id"])
+            self.assertIsNotNone(row["skills_at"])
+
+    def test_undo_trash_restores_to_skills_tab(self):
+        database, rows = self._seed()
+        target = rows[0]
+        with Store(database) as store:
+            store.set_skills(target["chat_id"], target["message_id"], True)
+            store.delete_saved(target["chat_id"], target["message_id"])
+        fake = self.FakeHandler(database)
+        web.ReviewHandler._action(
+            fake, f"/job/{target['id']}/action",
+            {
+                "view": "skills", "q": "", "channel": "",
+                "filter_deadline": "", "action": "undo_trash",
+            },
+            "tok",
+        )
+        self.assertEqual(fake.code, 200)
+        self.assertIn("view=skills", fake.payload["redirect"])
+        with Store(database) as store:
+            self.assertEqual(
+                [int(r["id"]) for r in store.skills_jobs()], [int(target["id"])]
+            )
+
+    def test_review_route_accepts_skills_view(self):
+        _database, rows = self._seed()
+        row = rows[0]
+
+        class Fake:
+            captured = None
+
+            def _row(self, row_id):
+                return row if str(row_id) == str(row["id"]) else None
+
+            def _review_page(self, token, **kwargs):
+                self.captured = kwargs
+
+        fake = Fake()
+        web.ReviewHandler._review(fake, {"view": "skills"}, "tok")
+        self.assertEqual(fake.captured["view"], "skills")
 
 
 if __name__ == "__main__":

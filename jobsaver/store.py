@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS saved_messages (
     in_person_applied_at TEXT,
     archived_at  TEXT,
     deleted_at   TEXT,
+    other_at     TEXT,
+    skills_at    TEXT,
     saved_at     TEXT NOT NULL,
     UNIQUE (chat_id, message_id)
 );
@@ -200,6 +202,10 @@ class Store:
             self._conn.execute(
                 "ALTER TABLE saved_messages ADD COLUMN in_person_applied_at TEXT"
             )
+        if "other_at" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN other_at TEXT")
+        if "skills_at" not in saved_columns:
+            self._conn.execute("ALTER TABLE saved_messages ADD COLUMN skills_at TEXT")
 
         audit_columns = {
             row["name"] for row in self._conn.execute("PRAGMA table_info(scan_audit)")
@@ -380,11 +386,17 @@ class Store:
             return cursor.rowcount > 0
 
     def trash_overdue(self, cutoff_date: str) -> int:
-        """Move visible, active jobs whose deadlines are old to Trash."""
+        """Move visible, active jobs whose deadlines are old to Trash.
+
+        Other opportunities and Skills roadmap posts are left alone: the
+        user parks them to review later and does not want the overdue
+        cleanup deleting them.
+        """
         with self._cursor() as cursor:
             cursor.execute(
                 "UPDATE saved_messages SET deleted_at = ? "
                 "WHERE deleted_at IS NULL AND archived_at IS NULL "
+                "AND other_at IS NULL AND skills_at IS NULL "
                 "AND score_hidden = 0 AND rules_hidden = 0 "
                 "AND deadline IS NOT NULL AND substr(deadline, 1, 10) <= ?",
                 (_now(), cutoff_date),
@@ -483,6 +495,114 @@ class Store:
             "SELECT COUNT(*) AS n FROM saved_messages WHERE focus_at IS NOT NULL "
             "AND archived_at IS NULL AND deleted_at IS NULL AND remind_on IS NOT NULL AND remind_on<=?",
             (through_date,),
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def set_other(self, chat_id: int, message_id: int, other: bool = True) -> bool:
+        """Move a saved post into (or out of) the Other opportunities group.
+
+        Other opportunities are not jobs (scholarships, events, meeting calls)
+        but are kept visible in their own tab with the same tailoring,
+        in-person, online and open actions as active jobs.
+        """
+        with self._cursor() as cursor:
+            if other:
+                cursor.execute(
+                    "UPDATE saved_messages "
+                    "SET other_at = COALESCE(other_at, ?), skills_at = NULL "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                    (_now(), chat_id, message_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE saved_messages SET other_at = NULL "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                    (chat_id, message_id),
+                )
+            return cursor.rowcount > 0
+
+    def set_skills(self, chat_id: int, message_id: int, skills: bool = True) -> bool:
+        """Save a post to (or remove it from) the Skills roadmap group.
+
+        Skills roadmap posts are kept for studying market skills and planning
+        a learning roadmap, not for applying.  They live in their own tab and
+        are left out of Active, Ready to apply and In person.
+        """
+        with self._cursor() as cursor:
+            if skills:
+                cursor.execute(
+                    "UPDATE saved_messages "
+                    "SET skills_at = COALESCE(skills_at, ?), other_at = NULL "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                    (_now(), chat_id, message_id),
+                )
+            else:
+                cursor.execute(
+                    "UPDATE saved_messages SET skills_at = NULL "
+                    "WHERE chat_id = ? AND message_id = ? AND deleted_at IS NULL",
+                    (chat_id, message_id),
+                )
+            return cursor.rowcount > 0
+
+    def skills_jobs(self) -> list[sqlite3.Row]:
+        """Posts saved for roadmap and skills-learning analysis."""
+        return list(
+            self._conn.execute(
+                "SELECT saved_messages.*, scan_audit.text AS post_text "
+                "FROM saved_messages LEFT JOIN scan_audit "
+                "ON scan_audit.chat_id=saved_messages.chat_id "
+                "AND scan_audit.message_id=saved_messages.message_id "
+                "WHERE saved_messages.skills_at IS NOT NULL "
+                "AND saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
+                "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
+                "ORDER BY CASE WHEN saved_messages.deadline IS NULL "
+                "OR saved_messages.deadline = '' THEN 1 ELSE 0 END, "
+                "saved_messages.deadline, "
+                f"{_MATCHED_COUNT} DESC, "
+                "CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END, "
+                "saved_messages.match_score DESC, "
+                "saved_messages.message_date DESC, saved_messages.id DESC"
+            )
+        )
+
+    def count_skills(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages "
+            "WHERE skills_at IS NOT NULL AND archived_at IS NULL AND deleted_at IS NULL"
+        ).fetchone()
+        return int(row["n"]) if row else 0
+
+    def other_jobs(self, include_in_person: bool = False) -> list[sqlite3.Row]:
+        """Posts grouped under Other opportunities, in review order."""
+        in_person_exclusion = "" if include_in_person else (
+            "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person') "
+        )
+        return list(
+            self._conn.execute(
+                "SELECT saved_messages.*, scan_audit.text AS post_text "
+                "FROM saved_messages LEFT JOIN scan_audit "
+                "ON scan_audit.chat_id=saved_messages.chat_id "
+                "AND scan_audit.message_id=saved_messages.message_id "
+                "WHERE saved_messages.other_at IS NOT NULL "
+                "AND saved_messages.skills_at IS NULL "
+                "AND saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
+                "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
+                + in_person_exclusion
+                + "ORDER BY CASE WHEN saved_messages.deadline IS NULL "
+                "OR saved_messages.deadline = '' THEN 1 ELSE 0 END, "
+                "saved_messages.deadline, "
+                f"{_MATCHED_COUNT} DESC, "
+                "CASE WHEN saved_messages.match_score IS NULL THEN 1 ELSE 0 END, "
+                "saved_messages.match_score DESC, "
+                "saved_messages.message_date DESC, saved_messages.id DESC"
+            )
+        )
+
+    def count_other(self) -> int:
+        row = self._conn.execute(
+            "SELECT COUNT(*) AS n FROM saved_messages "
+            "WHERE other_at IS NOT NULL AND skills_at IS NULL "
+            "AND archived_at IS NULL AND deleted_at IS NULL"
         ).fetchone()
         return int(row["n"]) if row else 0
 
@@ -635,6 +755,7 @@ class Store:
                 "WHERE (saved_messages.apply_mode = 'in_person' "
                 "OR saved_messages.in_person = 1) "
                 "AND saved_messages.in_person_applied_at IS NULL "
+                "AND saved_messages.skills_at IS NULL "
                 "AND saved_messages.deleted_at IS NULL "
                 "ORDER BY CASE WHEN saved_messages.archived_at IS NULL THEN 0 ELSE 1 END, "
                 "CASE WHEN saved_messages.deadline IS NULL THEN 1 ELSE 0 END, "
@@ -646,7 +767,7 @@ class Store:
         row = self._conn.execute(
             "SELECT COUNT(*) AS n FROM saved_messages "
             "WHERE (apply_mode = 'in_person' OR in_person = 1) "
-            "AND in_person_applied_at IS NULL AND deleted_at IS NULL"
+            "AND in_person_applied_at IS NULL AND skills_at IS NULL AND deleted_at IS NULL"
         ).fetchone()
         return int(row["n"]) if row else 0
 
@@ -664,6 +785,7 @@ class Store:
                 "AND scan_audit.message_id=saved_messages.message_id "
                 "WHERE saved_messages.archived_at IS NULL "
                 "AND saved_messages.deleted_at IS NULL "
+                "AND saved_messages.skills_at IS NULL "
                 "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
                 "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person') "
                 "ORDER BY CASE WHEN saved_messages.deadline IS NULL "
@@ -680,6 +802,7 @@ class Store:
         row = self._conn.execute(
             "SELECT COUNT(*) AS n FROM saved_messages "
             "WHERE archived_at IS NULL AND deleted_at IS NULL "
+            "AND skills_at IS NULL "
             "AND score_hidden = 0 AND rules_hidden = 0 "
             "AND (apply_mode IS NULL OR apply_mode <> 'in_person')"
         ).fetchone()
@@ -746,6 +869,7 @@ class Store:
         null_first: bool = False,
         archived: bool = False,
         include_in_person: bool = False,
+        include_other: bool = False,
     ) -> list[sqlite3.Row]:
         """Saved posts in review order.
 
@@ -765,10 +889,15 @@ class Store:
         in_person_exclusion = "" if include_in_person else (
             "AND (saved_messages.apply_mode IS NULL OR saved_messages.apply_mode <> 'in_person')"
         )
+        other_exclusion = "" if include_other else (
+            "AND saved_messages.other_at IS NULL"
+        )
+        skills_exclusion = "AND saved_messages.skills_at IS NULL"
         where = (
             " WHERE saved_messages.archived_at IS NOT NULL AND saved_messages.deleted_at IS NULL"
             if archived
             else " WHERE saved_messages.archived_at IS NULL AND saved_messages.deleted_at IS NULL "
+                 + other_exclusion + " " + skills_exclusion + " "
                  "AND saved_messages.score_hidden = 0 AND saved_messages.rules_hidden = 0 "
                  + in_person_exclusion
         )

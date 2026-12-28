@@ -112,6 +112,9 @@ main { max-width: 1280px; margin: 0 auto; padding: 22px 28px 64px; }
 form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
 .view-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 14px; padding-bottom: 14px;
   border-bottom: 1px solid #2a2f36; }
+.view-tabs .btn.active-filter { background: #1f6feb; border-color: #5595ff; color: #fff;
+  box-shadow: 0 0 0 2px rgb(31 111 235 / 20%); font-weight: 650; }
+.view-tabs .btn.active-filter:hover { background: #2a7cf5; }
 .view-position { margin-left: auto; align-self: center; color: #8f99a4; font-size: 12.5px; }
 .filter-panel { background: #191d22; border: 1px solid #303741; border-radius: 10px;
   padding: 14px; margin: 0 0 16px; }
@@ -1527,34 +1530,46 @@ def _view_tabs(
     similar_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    other_count: int = 0,
+    skills_count: int = 0,
 ) -> str:
     active = "btn active-filter"
     normal = "btn"
 
     def tab(target_view: str, label: str) -> str:
-        classes = active if view == target_view else normal
+        is_current = view == target_view
+        classes = active if is_current else normal
         href = _review_query(
             token, view=target_view, query=query, channel=channel, deadline=deadline,
             include_tailored=include_tailored,
         )
-        return f'<a class="{classes}" href="{_e(href)}">{_e(label)}</a>'
+        current = ' aria-current="page"' if is_current else ""
+        return f'<a class="{classes}" href="{_e(href)}"{current}>{_e(label)}</a>'
 
     focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
-    focus_class = active if view == "focus" or focus_due_count else normal
+    focus_current = view == "focus"
+    focus_class = active if focus_current or focus_due_count else normal
     focus_href = _review_query(
         token, view="focus", query=query, channel=channel, deadline=deadline,
         include_tailored=include_tailored,
     )
-    in_person_class = active if view == "in_person" else normal
-    ready_class = active if view == "ready_to_apply" else normal
+    in_person_current = view == "in_person"
+    in_person_class = active if in_person_current else normal
+    ready_current = view == "ready_to_apply"
+    ready_class = active if ready_current else normal
+    focus_current_attr = ' aria-current="page"' if focus_current else ""
+    in_person_current_attr = ' aria-current="page"' if in_person_current else ""
+    ready_current_attr = ' aria-current="page"' if ready_current else ""
     return " ".join(
         [
             tab("active", "Active"),
+            tab("other", f"Other opportunities ({other_count})"),
+            tab("skills", f"Skills roadmap ({skills_count})"),
             tab("archive", f"Archive ({total_archived})"),
-            f'<a class="{focus_class}" href="{_e(focus_href)}">{_e(focus_label)}</a>',
+            f'<a class="{focus_class}" href="{_e(focus_href)}"{focus_current_attr}>{_e(focus_label)}</a>',
             tab("similar", f"Similar hidden ({similar_count})"),
-            f'<a class="{in_person_class}" href="{_e(_in_person_query(token))}">In person ({in_person_count})</a>',
-            f'<a class="{ready_class}" href="{_e(_ready_to_apply_query(token))}">Ready to apply ({ready_to_apply_count})</a>',
+            f'<a class="{in_person_class}" href="{_e(_in_person_query(token))}"{in_person_current_attr}>In person ({in_person_count})</a>',
+            f'<a class="{ready_class}" href="{_e(_ready_to_apply_query(token))}"{ready_current_attr}>Ready to apply ({ready_to_apply_count})</a>',
             tab("trash", f"Trash ({total_trashed})"),
         ]
     )
@@ -2398,6 +2413,8 @@ def render_review(
     similar_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    other_count: int = 0,
+    skills_count: int = 0,
     active_runs_count: int = 0,
     page: int = 1,
     page_size: int = 500,
@@ -2465,6 +2482,8 @@ def render_review(
         similar_count=similar_count,
         in_person_count=in_person_count,
         ready_to_apply_count=ready_to_apply_count,
+        other_count=other_count,
+        skills_count=skills_count,
     )
     undo_ids = _parse_undo_ids(undo_id)
     undo_hidden = (
@@ -2560,6 +2579,10 @@ def render_review(
             if view == "similar"
             else "Trash is empty — deleted jobs will be kept here so you can restore them."
             if view == "trash"
+            else "No other opportunities yet — press “Move to Other opportunities” on a post in Active to park it here."
+            if view == "other"
+            else "No skills roadmap posts yet — press “Save for skills roadmap” on a job in Active to keep it here for later analysis."
+            if view == "skills"
             else "Nothing to review — run <code>python main.py --once</code>, or open Archive."
         )
         body = (
@@ -2589,6 +2612,15 @@ def render_review(
         similar_info = (
             f'<p class="sub">{similar_count} similar post(s) are hidden from Active. '
             'Open Similar hidden above to inspect them.</p>'
+        )
+    skills_info = ""
+    if view == "skills":
+        skills_info = (
+            '<div class="card"><strong>Skills roadmap</strong>'
+            '<p class="sub">Posts saved here are kept for studying market skills and '
+            'building a learning roadmap. They are left out of Active, Ready to apply '
+            'and In person, and overdue cleanup does not trash them. Paste the full '
+            'posting below to save its text for later analysis.</p></div>'
         )
 
     row_id = _value(row, "id")
@@ -2673,6 +2705,36 @@ def render_review(
         label="Remove from Focus (f)" if focused else "Add to Focus (f)",
         button_id="act-focus", kind="accent",
     )
+    row_is_other = bool(_value(row, "other_at", None))
+    if trashed or archived:
+        other_control = ""
+    elif row_is_other:
+        other_control = _action_form(
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+            action="unmark_other", label="Move back to Active",
+            button_id="act-other", kind="accent",
+        )
+    else:
+        other_control = _action_form(
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+            action="mark_other", label="Move to Other opportunities",
+            button_id="act-other", kind="accent",
+        )
+    row_is_skills = bool(_value(row, "skills_at", None))
+    if trashed or archived:
+        skills_control = ""
+    elif row_is_skills:
+        skills_control = _action_form(
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+            action="unmark_skills", label="Remove from skills roadmap",
+            button_id="act-skills", kind="accent",
+        )
+    else:
+        skills_control = _action_form(
+            row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
+            action="mark_skills", label="Save for skills roadmap",
+            button_id="act-skills", kind="accent",
+        )
     similarity_control = ""
     if view == "similar":
         similarity_control = _action_form(
@@ -2712,7 +2774,10 @@ def render_review(
                     button_id="act-archive-similar", kind="success",
                 )
 
-    status_controls = archive_control + focus_control + similarity_control + apply_mode_control
+    status_controls = (
+        archive_control + focus_control + other_control + skills_control
+        + similarity_control + apply_mode_control
+    )
     status_group = (
         f'<section class="action-group"><span class="action-group-label">Job status</span>'
         f'<div class="action-buttons">{status_controls}</div></section>'
@@ -2945,7 +3010,7 @@ def render_review(
 </nav>
 {search}
 {overdue_cleanup}
-{similar_info}
+{similar_info}{skills_info}
 {notice}
 <div class="card job-details">
   <div class="row job-heading">
@@ -3050,6 +3115,8 @@ def render_in_person(
     focus_count: int = 0,
     focus_due_count: int = 0,
     in_person_count: int = 0,
+    other_count: int = 0,
+    skills_count: int = 0,
     active_runs_count: int = 0,
 ) -> bytes:
     counts = f"{total_saved} saved · {total_archived} archived · {total_trashed} in Trash"
@@ -3061,6 +3128,8 @@ def render_in_person(
         focus_count=focus_count,
         focus_due_count=focus_due_count,
         in_person_count=in_person_count,
+        other_count=other_count,
+        skills_count=skills_count,
     )
     notice = (
         f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
@@ -3245,6 +3314,20 @@ def render_in_person(
   <input type="hidden" name="return_view" value="in_person">
   <button class="success" name="action" value="in_person_applied">Mark applied (in person)</button>
 </form>'''
+        other_button = f'''
+<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="in_person">
+  <input type="hidden" name="return_view" value="in_person">
+  <button name="action" value="{'unmark_other' if _value(row, 'other_at', None) else 'mark_other'}">{'Move back to Active' if _value(row, 'other_at', None) else 'Move to Other opportunities'}</button>
+</form>'''
+        skills_button = f'''
+<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
+  {_token_input(token)}
+  <input type="hidden" name="view" value="in_person">
+  <input type="hidden" name="return_view" value="in_person">
+  <button name="action" value="{'unmark_skills' if _value(row, 'skills_at', None) else 'mark_skills'}">{'Remove from skills roadmap' if _value(row, 'skills_at', None) else 'Save for skills roadmap'}</button>
+</form>'''
         # Drop a job the user no longer wants to apply for.  Same Trash action
         # as the review page (it also removes the tailored files), but it
         # returns to the in-person list.
@@ -3311,6 +3394,8 @@ def render_in_person(
     <a class="btn" href="{_e(job_page)}">Job page</a>
     {mark_applied_in_person}
     {remove_in_person}
+    {other_button}
+    {skills_button}
     {trash_job}
   </div>
 </article>''')
@@ -3357,6 +3442,8 @@ def render_ready_to_apply(
     focus_due_count: int = 0,
     in_person_count: int = 0,
     ready_to_apply_count: int = 0,
+    other_count: int = 0,
+    skills_count: int = 0,
     active_runs_count: int = 0,
     apply_error: str = "",
 ) -> bytes:
@@ -3370,6 +3457,8 @@ def render_ready_to_apply(
         focus_due_count=focus_due_count,
         in_person_count=in_person_count,
         ready_to_apply_count=ready_to_apply_count,
+        other_count=other_count,
+        skills_count=skills_count,
     )
     notice = (
         f'<div class="card" style="border-color:#2c5a3f;color:#a6e3b8">{_e(message)}</div>'
@@ -3578,6 +3667,24 @@ def render_ready_to_apply(
             f'<button type="submit"{identify_disabled} title="{identify_title}">Identify application</button>'
             '</form>'
         )
+        other_button = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            f'<button name="action" value="{"unmark_other" if _value(row, "other_at", None) else "mark_other"}">'
+            f'{"Move back to Active" if _value(row, "other_at", None) else "Move to Other opportunities"}</button>'
+            '</form>'
+        )
+        skills_button = (
+            f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
+            f'{_token_input(token)}'
+            '<input type="hidden" name="view" value="ready_to_apply">'
+            '<input type="hidden" name="return_view" value="ready_to_apply">'
+            f'<button name="action" value="{"unmark_skills" if _value(row, "skills_at", None) else "mark_skills"}">'
+            f'{"Remove from skills roadmap" if _value(row, "skills_at", None) else "Save for skills roadmap"}</button>'
+            '</form>'
+        )
         cards.append(f'''
 <article class="card ready-to-apply-card" data-job-id="{_e(row_id)}">
   <div class="row job-heading">
@@ -3601,6 +3708,8 @@ def render_ready_to_apply(
     <a class="btn" href="{_e(job_page)}">Job page</a>
     {mark_online}
     {mark_in_person}
+    {other_button}
+    {skills_button}
     {trash_job}
   </div>
   {_apply_details_html(row, apply_error)}
@@ -5516,7 +5625,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if form.get("return_view") == "in_person":
             destination = _in_person_query(token)
         else:
-            view = form.get("view") if form.get("view") in {"archive", "trash", "focus", "similar"} else "active"
+            view = form.get("view") if form.get("view") in {"archive", "trash", "focus", "similar", "other", "skills"} else "active"
             destination = _review_query(
                 token,
                 view=view,
@@ -5605,6 +5714,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 rows = list(store.focus_jobs())
             elif view == "archive":
                 rows = list(store.review_jobs(archived=True))
+            elif view == "other":
+                rows = list(store.other_jobs(include_in_person=include_in_person))
+            elif view == "skills":
+                rows = list(store.skills_jobs())
             else:
                 rows = active_rows
             total_saved = store.count_saved()
@@ -5631,6 +5744,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 duplicates.extend(item for item in group if item is not primary)
             rows = duplicates if view == "similar" else representatives
             similar_count = len(duplicates)
+        elif view == "other":
+            # Other opportunities behave like active jobs for tailoring,
+            # in-person, online and open, but stay in their own list and are
+            # never hidden by the tailored filter or grouped as similar.
+            rows = _filter_rows(rows, query=query, channel=channel, deadline=deadline)
+            active_filtered = _filter_rows(active_rows, query=query, channel=channel, deadline=deadline)
+            similar_count = sum(len(group) - 1 for group in _similarity_groups(active_filtered))
+        elif view == "skills":
+            # Skills roadmap posts are kept for studying market skills and
+            # planning a learning roadmap.  They stay in their own list and
+            # are never hidden by the tailored filter or grouped as similar.
+            rows = _filter_rows(rows, query=query, channel=channel, deadline=deadline)
+            active_filtered = _filter_rows(active_rows, query=query, channel=channel, deadline=deadline)
+            similar_count = sum(len(group) - 1 for group in _similarity_groups(active_filtered))
         else:
             filtered = _filter_rows(rows, query=query, channel=channel, deadline=deadline)
             groups = _similarity_groups(filtered)
@@ -5753,8 +5880,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count = store.count_focus()
             focus_due_count = store.count_focus_due(today)
             in_person_count = store.count_in_person()
-            # Candidates for the ready-to-apply tab: active, non-in-person jobs.
-            candidate_rows = list(store.review_jobs(archived=False))
+            other_count = getattr(store, "count_other", lambda: 0)()
+            skills_count = getattr(store, "count_skills", lambda: 0)()
+            # Candidates for the ready-to-apply tab: active/other,
+            # non-in-person jobs.
+            candidate_rows = list(store.review_jobs(
+                archived=False, include_other=True,
+            ))
         # Count active (running / queued) agent runs so the header can show them.
         with self.server.runs_lock:
             active_runs_count = sum(
@@ -5818,6 +5950,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             similar_count=similar_count,
             in_person_count=in_person_count,
             ready_to_apply_count=ready_to_apply_count,
+            other_count=other_count,
+            skills_count=skills_count,
             active_runs_count=active_runs_count,
             page=page,
             page_size=page_size,
@@ -5876,7 +6010,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         )
 
     def _review(self, params: Mapping[str, str], token: str) -> None:
-        view = params.get("view") if params.get("view") in {"archive", "trash", "focus", "similar"} else "active"
+        view = params.get("view") if params.get("view") in {"archive", "trash", "focus", "similar", "other", "skills"} else "active"
         wanted_id = params.get("id", "")
         include_tailored = params.get("include_tailored") == "1"
         include_in_person = False
@@ -5894,7 +6028,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if (
             not include_in_person
             and wanted_id
-            and view == "active"
+            and view in {"active", "other", "skills"}
         ):
             target = self._row(wanted_id)
             if target is not None and str(
@@ -5937,6 +6071,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count = store.count_focus()
             focus_due_count = store.count_focus_due(today)
             in_person_count = store.count_in_person()
+            other_count = getattr(store, "count_other", lambda: 0)()
+            skills_count = getattr(store, "count_skills", lambda: 0)()
         with self.server.runs_lock:
             active_runs_count = sum(
                 1 for run in self.server.runs.values()
@@ -5952,6 +6088,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count=focus_count,
             focus_due_count=focus_due_count,
             in_person_count=in_person_count,
+            other_count=other_count,
+            skills_count=skills_count,
             active_runs_count=active_runs_count,
         )
         self._send(200, body)
@@ -5968,6 +6106,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count = store.count_focus()
             focus_due_count = store.count_focus_due(today)
             in_person_count = store.count_in_person()
+            other_count = getattr(store, "count_other", lambda: 0)()
+            skills_count = getattr(store, "count_skills", lambda: 0)()
             ready_to_apply_count = len(rows)
         with self.server.runs_lock:
             active_runs_count = sum(
@@ -5984,6 +6124,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
             focus_count=focus_count,
             focus_due_count=focus_due_count,
             in_person_count=in_person_count,
+            other_count=other_count,
+            skills_count=skills_count,
             ready_to_apply_count=ready_to_apply_count,
             active_runs_count=active_runs_count,
             apply_error=params.get("apply_error", ""),
@@ -6292,10 +6434,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
             self._error_page(404, "That saved post no longer exists.", token)
             return
         requested_view = params.get("view", "")
-        if requested_view in {"active", "archive", "trash", "focus", "similar"}:
+        if requested_view in {"active", "archive", "trash", "focus", "similar", "other", "skills"}:
             view = requested_view
         else:
-            view = "trash" if _value(row, "deleted_at", None) else ("archive" if _value(row, "archived_at", None) else "active")
+            view = (
+                "trash" if _value(row, "deleted_at", None)
+                else "archive" if _value(row, "archived_at", None)
+                else "skills" if _value(row, "skills_at", None)
+                else "other" if _value(row, "other_at", None)
+                else "active"
+            )
         include_tailored = params.get("include_tailored") == "1"
         include_in_person = False
         if not include_tailored and view in {"active", "similar"}:
@@ -6306,7 +6454,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 include_tailored = True
         # A direct link to an in-person job must still open that job even
         # though Active hides in-person jobs by default.
-        if view == "active" and str(_value(row, "apply_mode", "") or "") == "in_person":
+        if view in {"active", "other", "skills"} and str(_value(row, "apply_mode", "") or "") == "in_person":
             include_in_person = True
         try:
             page = int(params.get("page", "1") or "1")
@@ -6433,7 +6581,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         if row is None:
             self._error_page(404, "That saved post no longer exists.", token)
             return
-        view = form.get("view") if form.get("view") in {"archive", "trash", "focus", "similar"} else "active"
+        view = form.get("view") if form.get("view") in {"archive", "trash", "focus", "similar", "other", "skills"} else "active"
         query = form.get("q", "")
         channel = form.get("channel", "")
         deadline = form.get("filter_deadline", "")
@@ -6523,6 +6671,68 @@ class ReviewHandler(BaseHTTPRequestHandler):
             else:
                 destination = _review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=current_id)
             msg = "Removed from Focus." if currently_focused else "Added to Focus."
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action in {"mark_other", "unmark_other"}:
+            mark = action == "mark_other"
+            before_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
+            )
+            with self._store() as store:
+                store.set_other(row["chat_id"], row["message_id"], mark)
+            msg = (
+                "Moved to Other opportunities."
+                if mark else "Moved back to Active."
+            )
+            return_view = form.get("return_view", "")
+            if return_view == "in_person":
+                destination = _in_person_query(token)
+            elif return_view == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            else:
+                # The post leaves the current list (Active or Other), so move
+                # to its neighbour instead of falling back to the first card.
+                target = self._stay_or_next(
+                    view, query, channel, deadline, current_id, before_ids,
+                    include_tailored=include_tailored,
+                )
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=target,
+                )
+            self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
+            return
+        if action in {"mark_skills", "unmark_skills"}:
+            mark = action == "mark_skills"
+            before_ids = self._view_ids(
+                view, query, channel, deadline, selected_id=str(current_id),
+                include_tailored=include_tailored,
+            )
+            with self._store() as store:
+                store.set_skills(row["chat_id"], row["message_id"], mark)
+            msg = (
+                "Saved for skills roadmap."
+                if mark else "Removed from skills roadmap."
+            )
+            return_view = form.get("return_view", "")
+            if return_view == "in_person":
+                destination = _in_person_query(token)
+            elif return_view == "ready_to_apply":
+                destination = _ready_to_apply_query(token)
+            else:
+                # The post leaves the current list (Active, Other, or Skills),
+                # so move to its neighbour instead of falling back to the first card.
+                target = self._stay_or_next(
+                    view, query, channel, deadline, current_id, before_ids,
+                    include_tailored=include_tailored,
+                )
+                destination = _review_query(
+                    token, view=view, query=query, channel=channel,
+                    deadline=deadline, include_tailored=include_tailored,
+                    row_id=target,
+                )
             self._json(200, {"ok": True, "msg": msg, "redirect": destination + "&" + urlencode({"msg": msg})})
             return
         if action in {"set_in_person", "set_online"}:
@@ -6931,7 +7141,13 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 else f"Trash undone. {len(restored_rows)} posts restored."
             )
             first = restored_rows[0]
-            restore_view = "focus" if first["focus_at"] and not first["archived_at"] else ("archive" if first["archived_at"] else "active")
+            restore_view = (
+                "focus" if first["focus_at"] and not first["archived_at"]
+                else "archive" if first["archived_at"]
+                else "skills" if first["skills_at"]
+                else "other" if first["other_at"]
+                else "active"
+            )
             self._json(200, {"ok": True, "msg": msg, "redirect": _review_query(token, view=restore_view, query=form.get("q", ""), channel=form.get("channel", ""), deadline=deadline, include_tailored=include_tailored, row_id=current_id) + "&" + urlencode({"msg": msg})})
             return
         rows, _saved, _archived, _trashed, _similar = self._queue(
@@ -7203,7 +7419,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             if existing:
                 run = _Run("Confirm tailoring", row["id"])
                 view = form.get("view", "active")
-                run.view = view if view in {"archive", "focus", "similar"} else "active"
+                run.view = view if view in {"archive", "focus", "similar", "other", "skills"} else "active"
                 run.query = form.get("q", "")
                 run.channel = form.get("channel", "")
                 run.deadline = form.get("filter_deadline", "")
@@ -7291,7 +7507,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
         # Same as CLI p: not tied to the current saved row. Keep id only so
         # "back to the review" returns to the post you were looking at.
         run = _Run(action, form.get("id") or None)
-        run.view = form.get("view") if form.get("view") in {"archive", "focus", "similar"} else "active"
+        run.view = form.get("view") if form.get("view") in {"archive", "focus", "similar", "other", "skills"} else "active"
         run.query = form.get("q", "")
         run.channel = form.get("channel", "")
         run.deadline = form.get("filter_deadline", "")
@@ -7343,10 +7559,16 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 # Determine which tab the job currently lives in.
                 deleted_at = saved["deleted_at"]
                 archived_at = saved["archived_at"]
+                other_at = saved["other_at"] if "other_at" in saved.keys() else None
+                skills_at = saved["skills_at"] if "skills_at" in saved.keys() else None
                 if deleted_at:
                     view = "trash"
                 elif archived_at:
                     view = "archive"
+                elif skills_at:
+                    view = "skills"
+                elif other_at:
+                    view = "other"
                 else:
                     view = "active"
                 msg = f"Opened post {chat_id}/{message_id} in the {view} tab."
@@ -7406,7 +7628,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
     ) -> None:
         run = _Run(action, _value(row, "id") if row is not None else None)
         run.position = max(1, int(position or 1))
-        run.view = view if view in {"archive", "focus", "similar"} else "active"
+        run.view = view if view in {"archive", "focus", "similar", "other", "skills"} else "active"
         run.query = query
         run.channel = channel
         run.deadline = deadline
@@ -7490,7 +7712,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             destination = _in_person_query(token)
         elif form.get("return_view") == "ready_to_apply":
             destination = _ready_to_apply_query(token)
-        elif view in {"active", "archive", "trash", "focus", "similar"}:
+        elif view in {"active", "archive", "trash", "focus", "similar", "other", "skills"}:
             destination = _review_query(
                 token,
                 view=view,
