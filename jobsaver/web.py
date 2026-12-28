@@ -2173,7 +2173,7 @@ def _position_tool_buttons(position: int, *, include_letter_boxes: bool = True) 
         '        <div class="posting-action-buttons">\n'
         f'          <button{note_id} name="action" value="note" formtarget="_blank">{icon("note-pencil")}Create/update job note (j)</button>\n'
         f'          <button name="action" value="note_applied" formtarget="_blank">{icon("seal-check")}Mark applied + include cover letter</button>\n'
-        f'          <button name="action" value="note_update" formtarget="_blank">{icon("note-pencil")}Update existing note only</button>\n'
+        f'          <button name="action" value="note_update" formtarget="_blank">{icon("pencil-simple")}Update existing note only</button>\n'
         f'          <button name="action" value="check_existing" formtarget="_blank">{icon("file-magnifying-glass")}Check documented posts (read-only)</button>\n'
         "        </div>\n"
         "      </section>\n"
@@ -2460,7 +2460,7 @@ _ACTION_ICONS: dict[str, str] = {
     "tailor": "scissors",
     "note": "note-pencil",
     "note_applied": "seal-check",
-    "note_update": "note-pencil",
+    "note_update": "pencil-simple",
     "check_existing": "file-magnifying-glass",
     "check_tailored": "file-magnifying-glass",
     "combine_print": "printer",
