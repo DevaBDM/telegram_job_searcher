@@ -63,6 +63,7 @@ from . import console as console_module
 from . import pipeline, tailor_models
 from .config import AppConfig
 from .configfile import ConfigFileError, write_list, write_scalar
+from .icons import icon
 from .links import telegram_deep_link
 from .matcher import KeywordMatcher
 from . import runner as runner_module
@@ -98,7 +99,15 @@ header { position: sticky; top: 0; z-index: 2; background: #1b1e23;
          border-bottom: 1px solid #2a2f36; padding: 10px 24px;
          display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
 header h1 { font-size: 17px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+header h1 a { display: inline-flex; align-items: center; gap: 8px; color: #e6e8ea; }
+header h1 a:hover { text-decoration: none; color: #fff; }
+.brand-icon { display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; border-radius: 8px; color: #fff;
+  background: linear-gradient(135deg, #1f6feb, #5b8cff);
+  box-shadow: 0 2px 8px rgb(31 111 235 / 35%); }
+.brand-icon .icon { width: 18px; height: 18px; }
 header .counts { color: #9aa4af; font-size: 13px; }
+.icon { width: 18px; height: 18px; display: inline-block; flex: 0 0 auto; fill: currentColor; vertical-align: -0.18em; }
 main { max-width: none; width: 100%; margin: 0; padding: 22px 28px 64px; }
 :root {
   --col-left: 1fr;
@@ -187,7 +196,29 @@ form.search { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 16px; }
   position: relative;
   padding-right: 26px;
 }
-.view-tabs .btn .tab-icon { font-size: 15px; line-height: 1; }
+.view-tabs .btn .tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  flex: 0 0 auto;
+  color: var(--tab-accent, #cbd5e1);
+  background: rgb(255 255 255 / 6%);
+}
+.view-tabs .btn .tab-icon .icon { width: 18px; height: 18px; }
+.view-tabs .btn[data-view="active"] { --tab-accent: #60a5fa; }
+.view-tabs .btn[data-view="other"] { --tab-accent: #c084fc; }
+.view-tabs .btn[data-view="skills"] { --tab-accent: #fbbf24; }
+.view-tabs .btn[data-view="archive"] { --tab-accent: #94a3b8; }
+.view-tabs .btn[data-view="focus"] { --tab-accent: #fb7185; }
+.view-tabs .btn[data-view="similar"] { --tab-accent: #a78bfa; }
+.view-tabs .btn[data-view="in_person"] { --tab-accent: #fb923c; }
+.view-tabs .btn[data-view="ready_to_apply"] { --tab-accent: #4ade80; }
+.view-tabs .btn[data-view="trash"] { --tab-accent: #f87171; }
+.view-tabs .btn.active-filter .tab-icon { color: #fff; background: rgb(255 255 255 / 20%); }
+.view-tabs .btn:hover:not(.active-filter) .tab-icon { background: rgb(255 255 255 / 14%); }
 .view-tabs .btn .tab-text {
   display: inline-block;
   opacity: 0;
@@ -276,7 +307,8 @@ textarea { width: 100%; min-height: 220px; font-family: ui-monospace, Consolas, 
            font-size: 13px; }
 button, .btn { background: #262b33; color: #e6e8ea; border: 1px solid #39414b;
   border-radius: 6px; padding: 6px 11px; font: inherit; cursor: pointer;
-  display: inline-block; line-height: 1.2; }
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  line-height: 1.2; }
 button:hover, .btn:hover { background: #303743; text-decoration: none; }
 button.primary, a.btn.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
 button.primary:hover, a.btn.primary:hover { background: #2a7cf5; }
@@ -288,15 +320,17 @@ button.danger:hover { background: #4a2020; }
 .similar-nav .btn:hover { background: #3a3054; }
 .sub { color: #8f99a4; font-size: 12.5px; }
 .apply-label { color: #aeb7c1; font-size: 11px; font-weight: 700; letter-spacing: .07em; text-transform: uppercase; }
-.chip { display: inline-block; font-size: 11.5px; padding: 1px 7px; margin-left: 6px;
+.chip { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; padding: 1px 7px; margin-left: 6px;
         border-radius: 999px; background: #223042; color: #9fc7f5; border: 1px solid #2c435c; }
+.chip .icon { width: 12px; height: 12px; vertical-align: 0; }
 .chip.ok { background: #1e3a2a; color: #a6e3b8; border-color: #2c5a3f; }
 .chip.warn { background: #3a2f1e; color: #e6cf9a; border-color: #5a4a2c; }
 .apply-message { display: block; margin: 10px 0; padding: 10px 12px; border-radius: 6px;
                  background: #1e2430; border: 1px solid #2c435c; color: #c7d2e0;
                  font-size: 13px; line-height: 1.4; }
-.copy-btn { font-size: 11px; padding: 2px 8px; margin-left: 6px; border-radius: 4px;
+.copy-btn { font-size: 11px; padding: 2px 8px; margin-left: 6px; border-radius: 4px; gap: 4px;
             background: #262b33; border: 1px solid #39414b; color: #c7d2e0; cursor: pointer; }
+.copy-btn .icon { width: 12px; height: 12px; vertical-align: 0; }
 .copy-btn:hover { background: #303743; }
 .copy-btn.copied { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
 .apply-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
@@ -324,6 +358,11 @@ button.danger:hover { background: #4a2020; }
 .action-buttons, .posting-action-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .action-buttons form { display: inline-flex; margin: 0; }
 .action-buttons button, .action-buttons .btn { min-height: 40px; }
+.action-buttons button .icon, .action-buttons .btn .icon { width: 18px; height: 18px; vertical-align: 0; }
+#act-open, #act-n, #act-prev, #act-gt, #act-s, #act-p, #act-q { min-width: 42px; padding-left: 10px; padding-right: 10px; }
+#act-open .icon, #act-n .icon, #act-prev .icon, #act-gt .icon, #act-s .icon, #act-p .icon, #act-q .icon { width: 19px; height: 19px; vertical-align: 0; }
+#act-tailor { min-width: 42px; min-height: 42px; padding-left: 10px; padding-right: 10px; }
+#act-tailor .icon { width: 19px; height: 19px; vertical-align: 0; }
 .action-buttons .danger-actions { margin: 0 !important; padding: 0; border: 0; }
 button.success { background: #1e4934; border-color: #33764f; color: #c1f1d0; }
 button.success:hover { background: #286141; }
@@ -422,14 +461,14 @@ SCRIPT = r"""
     var finish = function () {
       if (done) return;
       done = true;
-      var original = button && button.textContent;
+      var original = button && button.innerHTML;
       if (button) {
-        button.textContent = "Copied!";
+        button.innerHTML = '__CHECK_ICON__Copied!';
         button.classList.add("copied");
       }
       setTimeout(function () {
         if (button) {
-          button.textContent = original || "Copy";
+          button.innerHTML = original || "Copy";
           button.classList.remove("copied");
         }
       }, 900);
@@ -1198,6 +1237,7 @@ SCRIPT = r"""
   });
 })();
 """
+SCRIPT = SCRIPT.replace("__CHECK_ICON__", icon("check"))
 
 
 # --------------------------------------------------------------------------- #
@@ -1282,27 +1322,27 @@ def _layout(title: str, body: str, *, token: str, counts: str = "", auto_open: b
 <title>{_e(title)}</title><style>{CSS}</style></head>
 <body data-open="{'1' if auto_open else '0'}">
 <header>
-  <h1><a href="/?{urlencode({'t': token})}">JobSaver review</a></h1>
-  <a class="btn" href="/analysis?{urlencode({'t': token})}">Rule analysis</a>
-  <a class="btn" href="/runs?{urlencode({'t': token})}">{_e(runs_label)}</a>
-  <a class="btn" href="{_e(tailor_href)}">Tailor models</a>
+  <h1><a href="/?{urlencode({'t': token})}"><span class="brand-icon">{icon("briefcase")}</span>JobSaver review</a></h1>
+  <a class="btn" href="/analysis?{urlencode({'t': token})}">{icon("chart-bar")}Rule analysis</a>
+  <a class="btn" href="/runs?{urlencode({'t': token})}">{icon("clock-counter-clockwise")}{_e(runs_label)}</a>
+  <a class="btn" href="{_e(tailor_href)}">{icon("sliders-horizontal")}Tailor models</a>
   <a class="chip {_e(tailor_class)}" id="tailor-status" href="{_e(tailor_href)}"
      title="Online model, API keys and the last routing decision">{_e(tailor_label)}</a>
   <span class="counts">{counts}</span>
   <span class="keys">deadline first · ties by matched keywords</span>
   <form method="post" action="/clean-specific" style="margin-left:auto" onsubmit="return confirm('Delete every file under CV/specific, CoverLetters/specific and pdf/specific? This cannot be undone.')">
     {_token_input(token)}
-    <button class="danger" type="submit">Clean all specific folders</button>
+    <button class="danger" type="submit">{icon("broom")}Clean all specific folders</button>
   </form>
   <form method="post" action="/fetch" style="margin-left:0">
     {_token_input(token)}
-    <button class="primary" type="submit">Fetch new jobs</button>
+    <button class="primary" type="submit">{icon("arrows-clockwise")}Fetch new jobs</button>
   </form>
   <form method="post" action="/open-by-link" style="margin-left:0">
     {_token_input(token)}
     <input type="text" name="link" placeholder="Paste a Telegram link (t.me/...)"
            style="width:260px;padding:4px 8px;margin-right:6px;border:1px solid #39414b;background:#1b1e23;color:#e6e8ea;border-radius:4px">
-    <button class="primary" type="submit" style="padding:4px 12px">Open by link</button>
+    <button class="primary" type="submit" style="padding:4px 12px">{icon("link")}Open by link</button>
   </form>
 </header>
 <main>{body}</main>
@@ -1788,20 +1828,16 @@ def _view_tabs(
     active = "btn active-filter"
     normal = "btn"
 
-    def _icon_text(label: str) -> tuple[str, str]:
-        """Split an emoji icon from its label text on the first space."""
-        parts = str(label).split(" ", 1)
-        if len(parts) == 2:
-            return parts[0], parts[1]
-        return "", str(label)
-
     def _badge(count: int, is_active: bool = False) -> str:
         if count <= 0:
             return '<span class="tab-badge zero">0</span>'
         cls = "tab-badge" + (" active" if is_active else "")
         return f'<span class="{cls}">{count}</span>'
 
-    def tab(target_view: str, label: str, count: int = 0) -> str:
+    def _tab_icon(glyph: str) -> str:
+        return f'<span class="tab-icon">{icon(glyph)}</span>'
+
+    def tab(target_view: str, glyph: str, text: str, count: int = 0) -> str:
         is_current = view == target_view
         classes = active if is_current else normal
         href = _review_query(
@@ -1809,22 +1845,23 @@ def _view_tabs(
             include_tailored=include_tailored,
         )
         current = ' aria-current="page"' if is_current else ""
-        icon, text = _icon_text(label)
         text_html = f'<span class="tab-text">{_e(text)}</span>' if text else ""
         badge_html = _badge(count, is_current)
         return (
-            f'<a class="{classes}" href="{_e(href)}"{current}>'
-            f'<span class="tab-icon">{_e(icon)}</span>{badge_html}{text_html}</a>'
+            f'<a class="{classes}" href="{_e(href)}" data-view="{_e(target_view)}"{current}>'
+            f'{_tab_icon(glyph)}{badge_html}{text_html}</a>'
         )
 
-    def icon_link(cls: str, href: str, label: str, current_attr: str, count: int = 0) -> str:
-        icon, text = _icon_text(label)
+    def icon_link(
+        cls: str, href: str, target_view: str, glyph: str, text: str,
+        current_attr: str, count: int = 0,
+    ) -> str:
         text_html = f'<span class="tab-text">{_e(text)}</span>' if text else ""
-        current = f' aria-current="page"' if current_attr else ""
+        current = ' aria-current="page"' if current_attr else ""
         badge_html = _badge(count, bool(current_attr))
         return (
-            f'<a class="{cls}" href="{_e(href)}"{current}>'
-            f'<span class="tab-icon">{_e(icon)}</span>{badge_html}{text_html}</a>'
+            f'<a class="{cls}" href="{_e(href)}" data-view="{_e(target_view)}"{current}>'
+            f'{_tab_icon(glyph)}{badge_html}{text_html}</a>'
         )
 
     focus_label = f"Focus ({focus_count})" + (f" · {focus_due_count} due" if focus_due_count else "")
@@ -1843,15 +1880,15 @@ def _view_tabs(
     ready_current_attr = ' aria-current="page"' if ready_current else ""
     return " ".join(
         [
-            tab("active", "📋 Active", active_count),
-            tab("other", f"🗄️ Other opportunities ({other_count})", other_count),
-            tab("skills", f"🎯 Skills roadmap ({skills_count})", skills_count),
-            tab("archive", f"📦 Archive ({total_archived})", total_archived),
-            icon_link(focus_class, focus_href, f"🎯 {focus_label}", focus_current_attr, focus_count),
-            tab("similar", f"🔍 Similar hidden ({similar_count})", similar_count),
-            icon_link(in_person_class, _in_person_query(token), f"🚶 In person ({in_person_count})", in_person_current_attr, in_person_count),
-            icon_link(ready_class, _ready_to_apply_query(token), f"✅ Ready to apply ({ready_to_apply_count})", ready_current_attr, ready_to_apply_count),
-            tab("trash", f"🗑️ Trash ({total_trashed})", total_trashed),
+            tab("active", "list-checks", "Active", active_count),
+            tab("other", "briefcase", f"Other opportunities ({other_count})", other_count),
+            tab("skills", "graduation-cap", f"Skills roadmap ({skills_count})", skills_count),
+            tab("archive", "archive", f"Archive ({total_archived})", total_archived),
+            icon_link(focus_class, focus_href, "focus", "target", focus_label, focus_current_attr, focus_count),
+            tab("similar", "eye-slash", f"Similar hidden ({similar_count})", similar_count),
+            icon_link(in_person_class, _in_person_query(token), "in_person", "person-simple-walk", f"In person ({in_person_count})", in_person_current_attr, in_person_count),
+            icon_link(ready_class, _ready_to_apply_query(token), "ready_to_apply", "check-circle", f"Ready to apply ({ready_to_apply_count})", ready_current_attr, ready_to_apply_count),
+            tab("trash", "trash", f"Trash ({total_trashed})", total_trashed),
         ]
     )
 
@@ -2041,6 +2078,7 @@ def _position_save_form(
     kind: str = "",
     return_view: str = "",
     confirm: str = "",
+    icon_name: str = "",
 ) -> str:
     extra = _hidden_filters(token, view, query, channel, deadline, include_tailored)
     if return_view:
@@ -2050,12 +2088,14 @@ def _position_save_form(
     else:
         onsubmit = ""
     klass = f' class="{kind}"' if kind else ""
+    glyph = icon_name or _ACTION_ICONS.get(action, "")
+    glyph_html = icon(glyph) if glyph else ""
     return (
         f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex"{onsubmit}>'
         f"{extra}"
         f'<input type="hidden" name="action" value="{_e(action)}">'
         f'<input type="hidden" name="position" value="{_e(position)}">'
-        f"<button{klass} type=\"submit\">{_e(label)}</button>"
+        f"<button{klass} type=\"submit\">{glyph_html}{_e(label)}</button>"
         f"</form>"
     )
 
@@ -2124,17 +2164,17 @@ def _position_tool_buttons(position: int, *, include_letter_boxes: bool = True) 
         '        <span class="posting-group-label">Application documents</span>\n'
         '        <div class="posting-action-buttons">\n'
         f"{boxes}"
-        f'          <button class="primary"{tailor_id} name="action" value="tailor" formtarget="_blank" title="Tailor selected application documents">✂️</button>\n'
-        f'          <button name="action" value="check_tailored" formtarget="_blank" title="Read-only check for tailored files that already exist for this job.">Check tailored files (read-only)</button>\n'
+        f'          <button class="primary"{tailor_id} name="action" value="tailor" formtarget="_blank" title="Tailor selected application documents" aria-label="Tailor selected application documents">{icon("scissors")}</button>\n'
+        f'          <button name="action" value="check_tailored" formtarget="_blank" title="Read-only check for tailored files that already exist for this job.">{icon("file-magnifying-glass")}Check tailored files (read-only)</button>\n'
         "        </div>\n"
         "      </section>\n"
         '      <section class="posting-action-group">\n'
         '        <span class="posting-group-label">Job notes and status</span>\n'
         '        <div class="posting-action-buttons">\n'
-        f'          <button{note_id} name="action" value="note" formtarget="_blank">Create/update job note (j)</button>\n'
-        f'          <button name="action" value="note_applied" formtarget="_blank">Mark applied + include cover letter</button>\n'
-        f'          <button name="action" value="note_update" formtarget="_blank">Update existing note only</button>\n'
-        f'          <button name="action" value="check_existing" formtarget="_blank">Check documented posts (read-only)</button>\n'
+        f'          <button{note_id} name="action" value="note" formtarget="_blank">{icon("note-pencil")}Create/update job note (j)</button>\n'
+        f'          <button name="action" value="note_applied" formtarget="_blank">{icon("seal-check")}Mark applied + include cover letter</button>\n'
+        f'          <button name="action" value="note_update" formtarget="_blank">{icon("note-pencil")}Update existing note only</button>\n'
+        f'          <button name="action" value="check_existing" formtarget="_blank">{icon("file-magnifying-glass")}Check documented posts (read-only)</button>\n'
         "        </div>\n"
         "      </section>\n"
         "</div>"
@@ -2185,7 +2225,7 @@ def _position_run_form_html(
         (posting_text or "").strip() or str(entry.get("posting") or "").strip()
     )
     chip_class = "chip ok" if has_posting else "chip"
-    chip_label = "Pasted ✓" if has_posting else "Not pasted"
+    chip_label = f'Pasted {icon("check")}' if has_posting else "Not pasted"
     chip = f'<span class="{chip_class}">{chip_label}</span>'
     return (
         f'<section class="position-editor" id="position-{_e(number)}" data-position="{_e(number)}">\n'
@@ -2236,6 +2276,9 @@ def _position_artifacts_html(
         position=number,
         label="Restore position" if entry.get("archived") else "Archive position",
         kind="success" if entry.get("archived") else "",
+        icon_name=(
+            "arrow-counter-clockwise" if entry.get("archived") else "archive"
+        ),
     )
     if not existing_artifacts:
         return (
@@ -2255,7 +2298,7 @@ def _position_artifacts_html(
         f'<form method="post" action="/job/{_e(row_id)}/clean-artifacts"\n'
         f" onsubmit=\"return confirm('{_CLEAN_JOB_CONFIRM}')\">\n"
         f"{_hidden_filters(token, view, query, channel, deadline, include_tailored)}"
-        f'<button class="danger" type="submit">Clean this job\'s files</button>\n'
+        f'<button class="danger" type="submit">{icon("broom")}Clean this job\'s files</button>\n'
         f"</form>"
         if number == 1
         else ""
@@ -2269,7 +2312,7 @@ def _position_artifacts_html(
         f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">\n'
         f"{_hidden_filters(token, view, query, channel, deadline, include_tailored)}"
         f'<input type="hidden" name="position" value="{_e(number)}">\n'
-        f'<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>\n'
+        f'<button class="accent" type="submit">{icon("copy")}Copy CV + cover letter to Desktop/tailored</button>\n'
         f"</form>\n"
         f"{archive_form}\n"
         f'<span class="sub">Only this job. The header button clears every job.</span>\n'
@@ -2316,7 +2359,7 @@ def _position_card_section(
             '<input type="hidden" name="return_view" value="in_person">'
             '<input type="hidden" name="view" value="in_person">'
             f'<input type="hidden" name="position" value="{_e(number)}">'
-            '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
+            f'<button class="accent" type="submit">{icon("copy")}Copy CV + cover letter to Desktop/tailored</button>'
             f"{archive_form}"
             '</div></div>'
         )
@@ -2390,6 +2433,48 @@ def _parse_undo_ids(raw: str) -> list[int]:
     return ids
 
 
+_ACTION_ICONS: dict[str, str] = {
+    "restore_open": "arrow-counter-clockwise",
+    "restore_trash_open": "arrow-counter-clockwise",
+    "restore_trash": "arrow-counter-clockwise",
+    "restore_similar": "arrow-counter-clockwise",
+    "restore_position": "arrow-counter-clockwise",
+    "undo_trash": "arrow-counter-clockwise",
+    "archive_open": "archive",
+    "archive_similar": "archive",
+    "archive_position": "archive",
+    "delete_open": "trash",
+    "delete": "trash",
+    "trash_similar": "trash",
+    "toggle_focus": "push-pin",
+    "unmark_other": "list-checks",
+    "mark_other": "briefcase",
+    "unmark_skills": "graduation-cap",
+    "mark_skills": "graduation-cap",
+    "keep_separate": "stack",
+    "group_similar": "stack",
+    "set_in_person": "person-simple-walk",
+    "also_in_person": "person-simple-walk",
+    "clear_in_person": "person-simple-walk",
+    "set_online": "desktop",
+    "tailor": "scissors",
+    "note": "note-pencil",
+    "note_applied": "seal-check",
+    "note_update": "note-pencil",
+    "check_existing": "file-magnifying-glass",
+    "check_tailored": "file-magnifying-glass",
+    "combine_print": "printer",
+    "apply_identify": "magic-wand",
+    "apply_this_job": "paper-plane-tilt",
+    "add_position": "plus-circle",
+    "in_person_applied": "seal-check",
+    "next": "arrow-right",
+    "next_open": "skip-forward",
+    "set_deadline": "calendar-blank",
+    "set_reminder": "bell",
+}
+
+
 def _action_form(
     row_id: Any,
     token: str,
@@ -2406,6 +2491,7 @@ def _action_form(
     confirm: str = "",
     hidden: str = "",
     title: str = "",
+    icon_name: str = "",
 ) -> str:
     classes = kind.split()
     form_classes = [name for name in classes if name.endswith("-actions")]
@@ -2414,11 +2500,17 @@ def _action_form(
     button_attrs = f' class="{" ".join(button_classes)}"' if button_classes else ""
     onsubmit = f' onsubmit="return confirm(\'{_e(confirm)}\')"' if confirm else ""
     title_attr = f' title="{_e(title)}"' if title else ""
+    glyph = icon_name or _ACTION_ICONS.get(action, "")
+    glyph_html = icon(glyph) if glyph else ""
+    aria_attr = (
+        f' aria-label="{_e(title)}"'
+        if not str(label).strip() and title else ""
+    )
     return f"""
 <form method="post" action="/job/{_e(row_id)}/action"{form_attrs}{onsubmit}>
   {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
   {hidden}
-  <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}"{title_attr}>{_e(label)}</button>
+  <button{button_attrs} id="{_e(button_id)}" name="action" value="{_e(action)}"{title_attr}{aria_attr}>{glyph_html}{_e(label)}</button>
 </form>"""
 
 
@@ -2442,7 +2534,7 @@ def _apply_detail_chip(label: str, value: str, *, url: str | None = None) -> str
         f'<span class="sub" style="white-space:nowrap">{_e(label)}:</span>'
         f'{value_html}'
         f'<button class="copy-btn" type="button" title="Copy {_e(label)}" '
-        f"onclick=\"copyToClipboard({js_value}, this)\">Copy</button>"
+        f"onclick=\"copyToClipboard({js_value}, this)\">{icon('copy')}Copy</button>"
         '</div>'
     )
 
@@ -2723,9 +2815,9 @@ def render_review(
     next_deadline_control = (
         f'<a class="btn" title="Show jobs due the day after {_e(deadline)}" '
         f'href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=next_deadline, include_tailored=include_tailored))}">'
-        'Next day →</a>'
+        f'Next day {icon("arrow-right")}</a>'
         if next_deadline else
-        '<span class="btn disabled" aria-disabled="true" title="Choose a deadline date first">Next day →</span>'
+        f'<span class="btn disabled" aria-disabled="true" title="Choose a deadline date first">Next day {icon("arrow-right")}</span>'
     )
     include_class = "btn active-filter" if include_tailored else "btn"
     include_href = _review_query(
@@ -2799,7 +2891,7 @@ def render_review(
         {''.join(f'<option value="{_e(c)}"{" selected" if c == channel else ""}>{_e(c)}</option>' for c in channels)}
       </select>
     </label>
-    <button class="primary" type="submit">Apply filters</button>
+    <button class="primary" type="submit">{icon("funnel")}Apply filters</button>
   </div>
   <div class="filter-secondary">
     <div class="filter-group" aria-label="Quick deadline filters">
@@ -2816,9 +2908,9 @@ def render_review(
     <div class="filter-group" aria-label="Clear filters">
       <span class="filter-group-label">Clear</span>
       <div class="filter-actions">
-        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel, include_tailored=include_tailored))}">Deadline</a>
-        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel, deadline=deadline, include_tailored=include_tailored))}">Search</a>
-        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, channel=channel, include_tailored=include_tailored))}">Both</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel, include_tailored=include_tailored))}">{icon("x-circle")}Deadline</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored))}">{icon("x-circle")}Search</a>
+        <a class="btn clear-filter" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored))}">{icon("x-circle")}Both</a>
       </div>
     </div>
   </div>
@@ -2831,7 +2923,7 @@ def render_review(
   <input type="hidden" name="view" value="active">
   <label for="overdue-date">Trash jobs with deadline before</label>
   <input id="overdue-date" type="date" name="deadline_before" value="{_e(today)}" required style="width:12em">
-  <button class="danger" type="submit">Move overdue jobs to Trash</button>
+  <button class="danger" type="submit">{icon("broom")}Move overdue jobs to Trash</button>
   <span class="sub">Deletes jobs whose deadline is earlier than the chosen date. Skills roadmap and Other opportunities are kept safe.</span>
 </form>
 """
@@ -2842,7 +2934,7 @@ def render_review(
         body = (
             f'<nav class="view-tabs" aria-label="Job lists">{tabs}</nav>{search}{overdue_cleanup}'
             f'<div class="empty"><p>{_e(note)}</p>'
-            f'<p>{undo_control}<a class="btn primary" href="{_e(resume)}">Resume from the start of the queue</a></p></div>'
+            f'<p>{undo_control}<a class="btn primary" href="{_e(resume)}">{icon("play")}Resume from the start of the queue</a></p></div>'
         )
         return _layout("JobSaver review", body, token=token, counts=counts,
                        active_runs_count=active_runs_count)
@@ -2918,33 +3010,33 @@ def render_review(
     elif apply_mode == "in_person":
         apply_mode_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="set_online", label="💻 Mark as online application",
+            action="set_online", label="Mark as online application",
             button_id="act-apply-mode", kind="accent",
         )
     elif also_in_person:
         apply_mode_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="clear_in_person", label="🚶 Remove from in-person list",
+            action="clear_in_person", label="Remove from in-person list",
             button_id="act-apply-mode", kind="accent",
         )
     else:
         apply_mode_control = (
             _action_form(
                 row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                action="set_in_person", label="🚶 Mark as in-person application",
+                action="set_in_person", label="Mark as in-person application",
                 button_id="act-apply-mode", kind="accent",
             )
             + _action_form(
                 row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                action="also_in_person", label="🚶 Also list in person (keep online)",
+                action="also_in_person", label="Also list in person (keep online)",
                 button_id="act-apply-also", kind="accent",
             )
         )
     archive_label = (
-        "📦 Restore this post only" if archived and has_similars
-        else "📦 Restore + open next (z)" if archived
-        else "📦 Archive this post only" if has_similars
-        else "📦 Archive + open next (z)"
+        "Restore this post only" if archived and has_similars
+        else "Restore + open next (z)" if archived
+        else "Archive this post only" if has_similars
+        else "Archive + open next (z)"
     )
     open_href = deep or link or "#"
     previous_href = (
@@ -2953,29 +3045,29 @@ def render_review(
         else "#"
     )
     previous_button = (
-        f'<a class="btn" id="act-prev" href="{_e(previous_href)}" title="Go to the previous job (-)">←</a>'
+        f'<a class="btn" id="act-prev" href="{_e(previous_href)}" title="Go to the previous job (-)" aria-label="Go to the previous job (-)">{icon("arrow-left")}</a>'
         if previous_id is not None
-        else '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default" title="No previous job">←</span>'
+        else f'<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default" title="No previous job">{icon("arrow-left")}</span>'
     )
     if trashed:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash_open", label="🔄 Restore + open next", button_id="act-x", kind="success")
-            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash", label="🔄 Restore this post only" if has_similars else "🔄 Restore", button_id="act-d", kind="success")
+            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash_open", label="Restore + open next", button_id="act-x", kind="success")
+            + _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="restore_trash", label="Restore this post only" if has_similars else "Restore", button_id="act-d", kind="success")
         )
         archive_control = ""
     else:
         delete_controls = (
-            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete_open", label="🗑️ Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
+            _action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="delete_open", label="Trash + open next (x)", button_id="act-x", kind="danger danger-actions")
             + _action_form(
                 row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
                 action="trash_similar" if has_similars else "delete",
-                label=f"🗑️ Trash all similar ({len(similar_ids)}) (d)" if has_similars else "🗑️ Trash (d)",
+                label=f"Trash all similar ({len(similar_ids)}) (d)" if has_similars else "Trash (d)",
                 button_id="act-d", kind="danger",
             )
             + (
                 _action_form(
                     row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-                    action="delete", label="🗑️ Trash this post only (t)",
+                    action="delete", label="Trash this post only (t)",
                     button_id="act-t", kind="danger",
                 )
                 if has_similars else ""
@@ -2985,7 +3077,7 @@ def render_review(
     focused = bool(_value(row, "focus_at", None))
     focus_control = "" if trashed else _action_form(
         row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="toggle_focus",
-        label="📌 Remove from Focus (f)" if focused else "📌 Add to Focus (f)",
+        label="Remove from Focus (f)" if focused else "Add to Focus (f)",
         button_id="act-focus", kind="accent",
     )
     row_is_other = bool(_value(row, "other_at", None))
@@ -2994,13 +3086,13 @@ def render_review(
     elif row_is_other:
         other_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="unmark_other", label="Move back to Active 📋",
+            action="unmark_other", label="Move back to Active",
             button_id="act-other", kind="accent",
         )
     else:
         other_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="mark_other", label="Move to Other opportunities 🗄️",
+            action="mark_other", label="Move to Other opportunities",
             button_id="act-other", kind="accent",
         )
     row_is_skills = bool(_value(row, "skills_at", None))
@@ -3009,13 +3101,13 @@ def render_review(
     elif row_is_skills:
         skills_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="unmark_skills", label="Remove from skills roadmap 🎯",
+            action="unmark_skills", label="Remove from skills roadmap",
             button_id="act-skills", kind="accent",
         )
     else:
         skills_control = _action_form(
             row_id, token, view, query, channel, deadline, include_tailored=include_tailored,
-            action="mark_skills", label="Save for skills roadmap 🎯",
+            action="mark_skills", label="Save for skills roadmap",
             button_id="act-skills", kind="accent",
         )
     similarity_control = ""
@@ -3076,13 +3168,13 @@ def render_review(
   <section class="action-group navigation-group">
     <span class="action-group-label">Review and navigation</span>
     <div class="action-buttons">
-      <a class="btn primary" id="act-open" href="{_e(open_href)}" title="Open job in Telegram (o / Enter)">🔗</a>
-      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next_open", label="⏭️", button_id="act-n", kind="accent", title="Skip this job and open the next one (n)")}
+      <a class="btn primary" id="act-open" href="{_e(open_href)}" title="Open job in Telegram (o / Enter)" aria-label="Open job in Telegram (o / Enter)">{icon("telegram-logo")}</a>
+      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next_open", label="", icon_name="skip-forward", button_id="act-n", kind="accent", title="Skip this job and open the next one (n)")}
       {previous_button}
-      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next", label="➡️", button_id="act-gt", title="Go to the next job (+)")}
-      <button type="button" id="act-s" title="Show the saved posting text (s)">📄</button>
-      <button type="button" id="act-p" title="Paste a job posting into the editor (p)">📋</button>
-      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, done=True))}" title="Quit review (q)">🚪</a>
+      {_action_form(row_id, token, view, query, channel, deadline, include_tailored=include_tailored, action="next", label="", icon_name="arrow-right", button_id="act-gt", title="Go to the next job (+)")}
+      <button type="button" id="act-s" title="Show the saved posting text (s)" aria-label="Show the saved posting text (s)">{icon("file-text")}</button>
+      <button type="button" id="act-p" title="Paste a job posting into the editor (p)" aria-label="Paste a job posting into the editor (p)">{icon("clipboard")}</button>
+      <a class="btn" id="act-q" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, done=True))}" title="Quit review (q)" aria-label="Quit review (q)">{icon("sign-out")}</a>
     </div>
   </section>
   {status_group}
@@ -3183,11 +3275,11 @@ def render_review(
         current_number = current_index + 1
         similar_previous = (
             f'<a class="btn similar-prev" href="{_e(previous_href)}" '
-            f'title="Open the previous similar job">← Previous similar</a>'
+            f'title="Open the previous similar job">{icon("arrow-left")}Previous similar</a>'
         )
         similar_next = (
             f'<a class="btn similar-next" href="{_e(next_href)}" '
-            f'title="Open the next similar job">Next similar → '
+            f'title="Open the next similar job">Next similar {icon("arrow-right")}'
             f'{current_number}/{len(similar_ids)}</a>'
         )
         similar_controls = f'<div class="similar-nav">{similar_previous}{similar_next}</div>'
@@ -3196,7 +3288,7 @@ def render_review(
     {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
     <label for="deadline-edit">Edit deadline</label>
     <input id="deadline-edit" type="date" name="deadline" value="{_e(deadline_value)}">
-    <button name="action" value="set_deadline">Save deadline</button>
+    <button name="action" value="set_deadline">{icon("calendar-blank")}Save deadline</button>
     <span class="sub">Leave blank and save to clear it.{f" Applies to all {len(similar_ids)} similar posts." if has_similars else ""}</span>
   </form>
 """
@@ -3205,7 +3297,7 @@ def render_review(
     {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
     <label for="remind-on">Remind me by</label>
     <input id="remind-on" type="date" name="remind_on" value="{_e(reminder_value)}">
-    <button name="action" value="set_reminder">Save reminder</button>
+    <button name="action" value="set_reminder">{icon("bell")}Save reminder</button>
     <span class="sub">Saving a date also adds this job to Focus.</span>
   </form>
 """
@@ -3245,14 +3337,14 @@ def render_review(
                 deadline=deadline, include_tailored=include_tailored, page=p,
             )
         prev_html = (
-            f'<a class="btn" href="{_e(_page_href(prev_page))}">← Prev page</a>'
+            f'<a class="btn" href="{_e(_page_href(prev_page))}">{icon("arrow-left")}Prev page</a>'
             if prev_page else
-            '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">← Prev page</span>'
+            f'<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">{icon("arrow-left")}Prev page</span>'
         )
         next_html = (
-            f'<a class="btn" href="{_e(_page_href(next_page))}">Next page →</a>'
+            f'<a class="btn" href="{_e(_page_href(next_page))}">Next page {icon("arrow-right")}</a>'
             if next_page else
-            '<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">Next page →</span>'
+            f'<span class="btn" aria-disabled="true" style="opacity:.5;cursor:default">Next page {icon("arrow-right")}</span>'
         )
         pagination = (
             f'<div class="card" style="margin-top:12px"><span class="sub">'
@@ -3311,7 +3403,7 @@ def render_review(
       <form method="post" action="/job/{_e(row_id)}/action" style="margin-top:10px">
         {_hidden_filters(token, view, query, channel, deadline, include_tailored)}
         <input type="hidden" name="action" value="add_position">
-        <button class="accent" type="submit">Add another position</button>
+        <button class="accent" type="submit">{icon("plus-circle")}Add another position</button>
         <span class="sub">Adds a second position under this same job post.</span>
       </form>
       <div class="posting-action-groups">
@@ -3327,7 +3419,7 @@ def render_review(
                 {'<input type="hidden" name=\"filter_include_tailored\" value=\"1\">' if include_tailored else ''}
                 <input type="hidden" name="action" value="apply_identify">
                 <input type="hidden" name="position" value="1">
-                <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">Identify application</button>
+                <button type="submit"{' disabled' if not has_posting else ''} title="{'Paste the job posting first.' if not has_posting else 'Ask the model how to apply.'}">{icon("magic-wand")}Identify application</button>
               </form>
               <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex; gap:6px; align-items:center; margin:0;">
                 {_token_input(token)}
@@ -3338,7 +3430,7 @@ def render_review(
                 {'<input type="hidden" name=\"filter_include_tailored\" value=\"1\">' if include_tailored else ''}
                 <input type="hidden" name="action" value="apply_this_job">
                 <input type="hidden" name="position" value="1">
-                <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">Apply this job</button>
+                <button type="submit"{' disabled' if not has_apply_details else ''} title="{'Identify the application method first.' if not has_apply_details else 'Apply to this job (next step).'}">{icon("paper-plane-tilt")}Apply this job</button>
               </form>
             </div>
           </section>
@@ -3424,7 +3516,7 @@ def render_in_person(
         for number, _item_key, entry in records:
             position_posting = _posting_text(row, entry, "")
             chip_class = "chip ok" if position_posting else "chip"
-            chip_label = "Pasted ✓" if position_posting else "Not pasted"
+            chip_label = f'Pasted {icon("check")}' if position_posting else "Not pasted"
             paste_editors += (
                 f'<section class="position-editor" id="position-{number}" '
                 f'data-position="{number}" style="margin-top:12px">'
@@ -3440,7 +3532,7 @@ def render_in_person(
                 f'placeholder="Paste the full job description here">{_e(position_posting)}</textarea>'
                 f'<span class="{chip_class}">{chip_label}</span>'
                 f'<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
-                f'Tailor selected</button></form>'
+                f'{icon("scissors")}Tailor selected</button></form>'
                 f'</section>'
             )
         if artifacts:
@@ -3465,14 +3557,14 @@ def render_in_person(
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
                 '<input type="hidden" name="position" value="1">'
-                '<button class="danger" type="submit">Clean this job\'s files</button>'
+                f'<button class="danger" type="submit">{icon("broom")}Clean this job\'s files</button>'
                 '</form>'
                 f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">'
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="in_person">'
                 '<input type="hidden" name="view" value="in_person">'
                 '<input type="hidden" name="position" value="1">'
-                '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
+                f'<button class="accent" type="submit">{icon("copy")}Copy CV + cover letter to Desktop/tailored</button>'
                 '</form>'
                 f'<form method="post" action="/job/{_e(row_id)}/action">'
                 f'{_token_input(token)}'
@@ -3480,7 +3572,7 @@ def render_in_person(
                 '<input type="hidden" name="view" value="in_person">'
                 '<input type="hidden" name="position" value="1">'
                 '<input type="hidden" name="action" value="combine_print">'
-                '<button class="primary" type="submit">Combine all for printing (PDF)</button>'
+                f'<button class="primary" type="submit">{icon("printer")}Combine all for printing (PDF)</button>'
                 '</form>'
                 '</div></div>'
             )
@@ -3498,7 +3590,7 @@ def render_in_person(
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="set_online">Mark as online application</button>
+  <button name="action" value="set_online">{icon("desktop")}Mark as online application</button>
 </form>'''
         else:
             # Dual job (online + in person): removing the in-person flag keeps
@@ -3508,14 +3600,14 @@ def render_in_person(
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="clear_in_person">Remove from in-person list</button>
+  <button name="action" value="clear_in_person">{icon("person-simple-walk")}Remove from in-person list</button>
 </form>'''
         # Per-position paste + tailor editors straight from the in-person page.
         paste_editors = ""
         for number, _item_key, entry in records:
             position_posting = _posting_text(row, entry, "")
             chip_class = "chip ok" if position_posting else "chip"
-            chip_label = "Pasted ✓" if position_posting else "Not pasted"
+            chip_label = f'Pasted {icon("check")}' if position_posting else "Not pasted"
             paste_editors += (
                 f'<section class="position-editor" id="position-inp-{number}" '
                 f'data-position="{number}" style="margin-top:12px">'
@@ -3533,7 +3625,7 @@ def render_in_person(
                 f'placeholder="Paste the full job description here">{_e(position_posting)}</textarea>'
                 f'<span class="{chip_class}">{chip_label}</span>'
                 f'<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
-                f'Tailor selected</button></form>'
+                f'{icon("scissors")}Tailor selected</button></form>'
                 f'</section>'
             )
         # Job-note buttons per position (like the Active tab).
@@ -3548,7 +3640,7 @@ def render_in_person(
                 f'<input type="hidden" name="position" value="{number}">'
                 f'<input type="hidden" name="action" value="note">'
                 f'<input type="hidden" name="status" value="{_e(status)}">'
-                f'<button type="submit" formtarget="_blank">Create/update job note (position {number})</button>'
+                f'<button type="submit" formtarget="_blank">{icon("note-pencil")}Create/update job note (position {number})</button>'
                 f'</form>'
             )
             if entry.get("applied"):
@@ -3571,7 +3663,7 @@ def render_in_person(
                 f'<input type="hidden" name="gen_pdf_letter" value="on">'
                 f'<input type="hidden" name="gen_cv" value="on">'
                 f'<button class="success" type="submit" formtarget="_blank">'
-                f'Mark applied + cover letter (position 1)</button>'
+                f'{icon("seal-check")}Mark applied + cover letter (position 1)</button>'
                 f'</form>'
             )
         mark_applied_in_person = f'''
@@ -3580,21 +3672,21 @@ def render_in_person(
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button class="success" name="action" value="in_person_applied">Mark applied (in person)</button>
+  <button class="success" name="action" value="in_person_applied">{icon("seal-check")}Mark applied (in person)</button>
 </form>'''
         other_button = f'''
 <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="{'unmark_other' if _value(row, 'other_at', None) else 'mark_other'}">{'Move back to Active 📋' if _value(row, 'other_at', None) else 'Move to Other opportunities 🗄️'}</button>
+  <button name="action" value="{'unmark_other' if _value(row, 'other_at', None) else 'mark_other'}">{icon('list-checks') if _value(row, 'other_at', None) else icon('briefcase')}{'Move back to Active' if _value(row, 'other_at', None) else 'Move to Other opportunities'}</button>
 </form>'''
         skills_button = f'''
 <form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">
   {_token_input(token)}
   <input type="hidden" name="view" value="in_person">
   <input type="hidden" name="return_view" value="in_person">
-  <button name="action" value="{'unmark_skills' if _value(row, 'skills_at', None) else 'mark_skills'}">{'Remove from skills roadmap 🎯' if _value(row, 'skills_at', None) else 'Save for skills roadmap 🎯'}</button>
+  <button name="action" value="{'unmark_skills' if _value(row, 'skills_at', None) else 'mark_skills'}">{icon('graduation-cap')}{'Remove from skills roadmap' if _value(row, 'skills_at', None) else 'Save for skills roadmap'}</button>
 </form>'''
         # Drop a job the user no longer wants to apply for.  Same Trash action
         # as the review page (it also removes the tailored files), but it
@@ -3607,7 +3699,7 @@ def render_in_person(
             f'{_token_input(token)}'
             '<input type="hidden" name="view" value="in_person">'
             '<input type="hidden" name="return_view" value="in_person">'
-            '<button class="danger" name="action" value="delete">Trash job (not applying)</button>'
+            f'<button class="danger" name="action" value="delete">{icon("trash")}Trash job (not applying)</button>'
             '</form>'
         )
         # A dual job can be applied online first; it stays here until the
@@ -3627,7 +3719,7 @@ def render_in_person(
         if open_href:
             open_telegram = (
                 f'<a class="btn primary" href="{_e(open_href)}">'
-                f'Open in Telegram</a>'
+                f'{icon("telegram-logo")}Open in Telegram</a>'
             )
         else:
             open_telegram = (
@@ -3635,7 +3727,7 @@ def render_in_person(
                 'No Telegram link</span>'
             )
         telegram_web = (
-            f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
+            f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">{icon("link")}t.me link</a>'
             if link and deep else ""
         )
         cards.append(f'''
@@ -3659,7 +3751,7 @@ def render_in_person(
   <div class="row" style="margin-top:10px">
     {open_telegram}
     {telegram_web}
-    <a class="btn" href="{_e(job_page)}">Job page</a>
+    <a class="btn" href="{_e(job_page)}">{icon("file-text")}Job page</a>
     {mark_applied_in_person}
     {remove_in_person}
     {other_button}
@@ -3676,7 +3768,7 @@ def render_in_person(
             '<p class="sub">Open a job from the review list and choose '
             '“Mark as in-person application”. Jobs stay online unless you mark them. '
             'Applied in-person jobs are archived and leave this list.</p>'
-            f'<p><a class="btn primary" href="{_e(back_to_active)}">Back to Active</a></p></div>'
+            f'<p><a class="btn primary" href="{_e(back_to_active)}">{icon("arrow-left")}Back to Active</a></p></div>'
         )
     body = f'''
 <nav class="view-tabs" aria-label="Job lists">{tabs}</nav>
@@ -3754,7 +3846,7 @@ def render_ready_to_apply(
         for number, _item_key, entry in records:
             position_posting = _posting_text(row, entry, "")
             chip_class = "chip ok" if position_posting else "chip"
-            chip_label = "Pasted ✓" if position_posting else "Not pasted"
+            chip_label = f'Pasted {icon("check")}' if position_posting else "Not pasted"
             paste_editors += (
                 f'<section class="position-editor" id="position-{number}" '
                 f'data-position="{number}" style="margin-top:12px">'
@@ -3770,7 +3862,7 @@ def render_ready_to_apply(
                 f'placeholder="Paste the full job description here">{_e(position_posting)}</textarea>'
                 f'<span class="{chip_class}">{chip_label}</span>'
                 f'<button class="primary" type="submit" formtarget="_blank" style="margin-top:6px">'
-                f'Tailor selected</button></form>'
+                f'{icon("scissors")}Tailor selected</button></form>'
                 f'</section>'
             )
         if artifacts:
@@ -3794,20 +3886,20 @@ def render_ready_to_apply(
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="ready_to_apply">'
                 '<input type="hidden" name="view" value="ready_to_apply">'
-                '<button class="danger" type="submit">Clean this job\'s files</button>'
+                f'<button class="danger" type="submit">{icon("broom")}Clean this job\'s files</button>'
                 '</form>'
                 f'<form method="post" action="/job/{_e(row_id)}/move-to-desktop">'
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="ready_to_apply">'
                 '<input type="hidden" name="view" value="ready_to_apply">'
-                '<button class="accent" type="submit">Copy CV + cover letter to Desktop/tailored</button>'
+                f'<button class="accent" type="submit">{icon("copy")}Copy CV + cover letter to Desktop/tailored</button>'
                 '</form>'
                 f'<form method="post" action="/job/{_e(row_id)}/action">'
                 f'{_token_input(token)}'
                 '<input type="hidden" name="return_view" value="ready_to_apply">'
                 '<input type="hidden" name="view" value="ready_to_apply">'
                 '<input type="hidden" name="action" value="combine_print">'
-                '<button class="primary" type="submit">Combine all for printing (PDF)</button>'
+                f'<button class="primary" type="submit">{icon("printer")}Combine all for printing (PDF)</button>'
                 '</form>'
                 '</div></div>'
             )
@@ -3834,7 +3926,7 @@ def render_ready_to_apply(
         if open_href:
             open_telegram = (
                 f'<a class="btn primary" href="{_e(open_href)}">'
-                f'Open in Telegram</a>'
+                f'{icon("telegram-logo")}Open in Telegram</a>'
             )
         else:
             open_telegram = (
@@ -3842,7 +3934,7 @@ def render_ready_to_apply(
                 'No Telegram link</span>'
             )
         telegram_web = (
-            f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">t.me link</a>'
+            f' <a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">{icon("link")}t.me link</a>'
             if link and deep else ""
         )
         apply_this = (
@@ -3851,7 +3943,7 @@ def render_ready_to_apply(
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
             '<input type="hidden" name="action" value="apply_this_job">'
-            '<button class="primary" type="submit">Apply this job</button>'
+            f'<button class="primary" type="submit">{icon("paper-plane-tilt")}Apply this job</button>'
             '</form>'
         )
         mark_online = (
@@ -3859,7 +3951,7 @@ def render_ready_to_apply(
             f'{_token_input(token)}'
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
-            '<button name="action" value="set_online">Mark as online application</button>'
+            f'<button name="action" value="set_online">{icon("desktop")}Mark as online application</button>'
             '</form>'
             if apply_mode == "in_person" else ""
         )
@@ -3871,7 +3963,7 @@ def render_ready_to_apply(
                     f'{_token_input(token)}'
                     '<input type="hidden" name="view" value="ready_to_apply">'
                     '<input type="hidden" name="return_view" value="ready_to_apply">'
-                    '<button name="action" value="clear_in_person" kind="accent">Remove from in-person list</button>'
+                    f'<button name="action" value="clear_in_person" kind="accent">{icon("person-simple-walk")}Remove from in-person list</button>'
                     '</form>'
                 )
             else:
@@ -3880,13 +3972,13 @@ def render_ready_to_apply(
                     f'{_token_input(token)}'
                     '<input type="hidden" name="view" value="ready_to_apply">'
                     '<input type="hidden" name="return_view" value="ready_to_apply">'
-                    '<button name="action" value="set_in_person" kind="accent">Mark as in-person application</button>'
+                    f'<button name="action" value="set_in_person" kind="accent">{icon("person-simple-walk")}Mark as in-person application</button>'
                     '</form>'
                     f'<form method="post" action="/job/{_e(row_id)}/action" style="display:inline-flex">'
                     f'{_token_input(token)}'
                     '<input type="hidden" name="view" value="ready_to_apply">'
                     '<input type="hidden" name="return_view" value="ready_to_apply">'
-                    '<button name="action" value="also_in_person" kind="accent">Also list in person (keep online)</button>'
+                    f'<button name="action" value="also_in_person" kind="accent">{icon("person-simple-walk")}Also list in person (keep online)</button>'
                     '</form>'
                 )
         archived_chip = '<span class="chip ok">applied</span>' if _value(row, "archived_at", None) else ""
@@ -3902,7 +3994,7 @@ def render_ready_to_apply(
             '<input type="hidden" name="gen_email_letter" value="on">'
             '<input type="hidden" name="gen_pdf_letter" value="on">'
             '<input type="hidden" name="gen_cv" value="on">'
-            '<button class="success" type="submit" formtarget="_blank" title="Mark applied and create/update the job note including the cover letter.">Mark applied + cover letter</button>'
+            f'<button class="success" type="submit" formtarget="_blank" title="Mark applied and create/update the job note including the cover letter.">{icon("seal-check")}Mark applied + cover letter</button>'
             '</form>'
         )
         # Drop a job the user no longer wants to apply for.  This is the same
@@ -3916,7 +4008,7 @@ def render_ready_to_apply(
             f'{_token_input(token)}'
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
-            '<button class="danger" name="action" value="delete">Trash job (not applying)</button>'
+            f'<button class="danger" name="action" value="delete">{icon("trash")}Trash job (not applying)</button>'
             '</form>'
         )
         # Identify application button + identified methods display.
@@ -3933,7 +4025,7 @@ def render_ready_to_apply(
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
             '<input type="hidden" name="action" value="apply_identify">'
-            f'<button type="submit"{identify_disabled} title="{identify_title}">Identify application</button>'
+            f'<button type="submit"{identify_disabled} title="{identify_title}">{icon("magic-wand")}Identify application</button>'
             '</form>'
         )
         other_button = (
@@ -3942,6 +4034,7 @@ def render_ready_to_apply(
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
             f'<button name="action" value="{"unmark_other" if _value(row, "other_at", None) else "mark_other"}">'
+            f'{icon("list-checks") if _value(row, "other_at", None) else icon("briefcase")}'
             f'{"Move back to Active" if _value(row, "other_at", None) else "Move to Other opportunities"}</button>'
             '</form>'
         )
@@ -3951,7 +4044,8 @@ def render_ready_to_apply(
             '<input type="hidden" name="view" value="ready_to_apply">'
             '<input type="hidden" name="return_view" value="ready_to_apply">'
             f'<button name="action" value="{"unmark_skills" if _value(row, "skills_at", None) else "mark_skills"}">'
-            f'{"Remove from skills roadmap 🎯" if _value(row, "skills_at", None) else "Save for skills roadmap 🎯"}</button>'
+            f'{icon("graduation-cap")}'
+            f'{"Remove from skills roadmap" if _value(row, "skills_at", None) else "Save for skills roadmap"}</button>'
             '</form>'
         )
         cards.append(f'''
@@ -3974,7 +4068,7 @@ def render_ready_to_apply(
     {mark_applied}
     {open_telegram}
     {telegram_web}
-    <a class="btn" href="{_e(job_page)}">Job page</a>
+    <a class="btn" href="{_e(job_page)}">{icon("file-text")}Job page</a>
     {mark_online}
     {mark_in_person}
     {other_button}
@@ -3992,7 +4086,7 @@ def render_ready_to_apply(
             '<p class="sub">Tailor a job first (open it from Active and run '
             '“Tailor CV + cover letter”). Jobs whose tailored files already exist '
             'appear here, ready to apply without re-tailoring.</p>'
-            f'<p><a class="btn primary" href="{_e(back_to_active)}">Back to Active</a></p></div>'
+            f'<p><a class="btn primary" href="{_e(back_to_active)}">{icon("arrow-left")}Back to Active</a></p></div>'
         )
     body = f'''
 <nav class="view-tabs" aria-label="Job lists">{tabs}</nav>
@@ -4024,9 +4118,15 @@ def render_analysis(
     minimum_score: float = 0.70,
 ) -> bytes:
     nav = []
+    nav_icons = {"": "stack", "INCLUDE": "check-circle", "EXCLUDE": "x-circle", "UNMATCHED": "question"}
+    nav_classes = {"": "btn", "INCLUDE": "btn", "EXCLUDE": "btn", "UNMATCHED": "btn"}
     for key, label in (("", "All"), ("INCLUDE", "Included"), ("EXCLUDE", "Excluded"), ("UNMATCHED", "Unmatched")):
         qs = urlencode({"t": token, "decision": key, "q": query})
-        nav.append(f'<a class="btn" href="/analysis?{_e(qs)}">{label} ({sum(counts.values()) if not key else counts.get(key, 0)})</a>')
+        active_cls = " active-filter" if decision == key else ""
+        nav.append(
+            f'<a class="{nav_classes[key]}{active_cls}" href="/analysis?{_e(qs)}">'
+            f'{icon(nav_icons[key])}{label} ({sum(counts.values()) if not key else counts.get(key, 0)})</a>'
+        )
 
     cards: list[str] = []
     analysis_context = (
@@ -4045,10 +4145,10 @@ def render_analysis(
         local_action = ""
         promote_form = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="promote">
-                  <button class="primary" type="submit">__LABEL__</button></form>'''
+                  <button class="primary" type="submit">{icon("plus-circle")}__LABEL__</button></form>'''
         trash_form = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="trash">
-                  <button class="danger" type="submit">Trash false positive</button></form>'''
+                  <button class="danger" type="submit">{icon("trash")}Trash false positive</button></form>'''
         if not saved_id:
             # Excluded or unmatched posts that are not yet saved can also be
             # rescued into the active review list without changing any rule.
@@ -4060,7 +4160,7 @@ def render_analysis(
             elif undo_id == int(row["id"]):
                 local_action = f'''<form method="post" action="/analysis/item/{int(row['id'])}/action">
                   {_token_input(token)}{analysis_context}<input type="hidden" name="action" value="undo_trash">
-                  <button id="act-undo" type="submit">Undo trash (u)</button></form>'''
+                  <button id="act-undo" type="submit">{icon("arrow-counter-clockwise")}Undo trash (u)</button></form>'''
             else:
                 local_action = '<span class="muted">Already in Trash</span>'
         elif row.get("_saved_archived") or row.get("_saved_rules_hidden") or saved_score_hidden:
@@ -4074,13 +4174,13 @@ def render_analysis(
             label = "Add / restore to active review" if result == "INCLUDE" else "Add to active review"
             local_action = (
                 f'<span class="muted">{note}</span> '
-                f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+                f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">{icon("file-text")}Open review job</a> '
                 + promote_form.replace("__LABEL__", label)
             )
             if result != "INCLUDE":
                 local_action += trash_form
         elif saved_id and not saved_deleted:
-            local_action = f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">Open review job</a> '
+            local_action = f'<a class="btn" href="/job/{int(saved_id)}?t={quote(token)}">{icon("file-text")}Open review job</a> '
             if result != "INCLUDE":
                 local_action += trash_form
         text = str(row.get("text") or "")
@@ -4093,7 +4193,7 @@ def render_analysis(
   <p><strong>Why:</strong> {_e(row.get('reason') or '')}</p>
   <p><strong>Rules that matched:</strong> {_e(', '.join(matched) if matched else 'none')}</p>
   <details><summary>Full post text ({len(text)} characters)</summary><pre class="show">{_e(text)}</pre></details>
-  <div class="row" style="margin-top:10px">{f'<a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">Open Telegram post</a>' if link else ''}{local_action}</div>
+  <div class="row" style="margin-top:10px">{f'<a class="btn" href="{_e(link)}" target="_blank" rel="noreferrer">{icon("telegram-logo")}Open Telegram post</a>' if link else ''}{local_action}</div>
 </article>''')
     content = "".join(cards) if cards else '<div class="empty">No scanned posts match this view yet. Run a historical audit below or scan jobs normally; future scans are recorded automatically.</div>'
     notice = f'<div class="card">{_e(message)}</div>' if message else ""
@@ -4102,7 +4202,12 @@ def render_analysis(
     if total:
         prev_link = urlencode({"t": token, "decision": decision, "q": query, "page": max(1, page - 1)})
         next_link = urlencode({"t": token, "decision": decision, "q": query, "page": min(pages, page + 1)})
-        pager = f'<div class="row" style="margin:10px 0"><span class="muted">Showing {(page-1)*page_size+1}–{min(page*page_size,total)} of {total}</span> <a class="btn" href="/analysis?{_e(prev_link)}">Previous</a> <span>Page {page} of {pages}</span> <a class="btn" href="/analysis?{_e(next_link)}">Next</a></div>'
+        pager = (
+            f'<div class="row" style="margin:10px 0"><span class="muted">Showing {(page-1)*page_size+1}–{min(page*page_size,total)} of {total}</span> '
+            f'<a class="btn" href="/analysis?{_e(prev_link)}">{icon("arrow-left")}Previous</a> '
+            f'<span>Page {page} of {pages}</span> '
+            f'<a class="btn" href="/analysis?{_e(next_link)}">Next{icon("arrow-right")}</a></div>'
+        )
     body = f'''
 {notice}
 <section class="card">
@@ -4116,7 +4221,7 @@ def render_analysis(
     <input type="hidden" name="page" value="{int(page)}">
     <label style="display:block;font-size:12px;margin-bottom:4px">Telegram post link</label>
     <input name="link" type="text" inputmode="url" placeholder="https://t.me/..." style="width:100%;min-height:42px" required>
-    <button class="primary" type="submit" style="margin-top:8px">Add to active review</button>
+    <button class="primary" type="submit" style="margin-top:8px">{icon("plus-circle")}Add to active review</button>
   </form>
 </section>
 <section class="card">
@@ -4127,10 +4232,10 @@ def render_analysis(
     {_token_input(token)}
     <label for="analysis-rules"><strong>Tiered rules</strong> (one per line; use @tier:1–@tier:4 markers and prefix exclusions with !)</label>
     <textarea id="analysis-rules" name="rules" spellcheck="false">{_e(chr(10).join(rules))}</textarea>
-    <div class="row"><button class="primary" type="submit">Save rules and reevaluate with fallback</button></div>
+    <div class="row"><button class="primary" type="submit">{icon("floppy-disk")}Save rules and reevaluate with fallback</button></div>
   </form>
   <form method="post" action="/analysis/recheck/action" style="margin-top:8px">
-    {_token_input(token)}<button type="submit">Reevaluate all audited posts with fallback rules</button>
+    {_token_input(token)}<button type="submit">{icon("arrows-clockwise")}Reevaluate all audited posts with fallback rules</button>
   </form>
 </section>
 <section class="card">
@@ -4142,7 +4247,7 @@ def render_analysis(
     <input id="minimum-score" type="range" name="minimum_score" min="0" max="1" step="0.01" value="{minimum_score:.2f}"
       oninput="document.getElementById('minimum-score-value').textContent=Number(this.value).toFixed(2)">
     <output id="minimum-score-value">{minimum_score:.2f}</output>
-    <button class="primary" type="submit">Apply and refresh active jobs</button>
+    <button class="primary" type="submit">{icon("check")}Apply and refresh active jobs</button>
   </form>
 </section>
 <section class="card">
@@ -4152,12 +4257,12 @@ def render_analysis(
     {_token_input(token)}
     <label>From <input type="date" name="from" value="{_e(from_date)}" required></label>
     <label>To <input type="date" name="to" value="{_e(to_date)}" required></label>
-    <button class="primary" type="submit">Audit this date range</button>
+    <button class="primary" type="submit">{icon("magnifying-glass")}Audit this date range</button>
   </form>
 </section>
 <form class="search" method="get" action="/analysis">
   {_token_input(token)}<input type="search" name="q" value="{_e(query)}" placeholder="Search post text, rules, or channel">
-  <button type="submit">Search audit</button>
+  <button type="submit">{icon("magnifying-glass")}Search audit</button>
 </form>
 <div class="row" style="margin-bottom:12px">{''.join(nav)}</div>
 {pager}
@@ -4219,7 +4324,7 @@ def render_tailor_models(
   out of quota the next key is used; when every key is exhausted the local
   llama-server takes over. If neither is reachable the run fails with one
   message that names both problems.</p>
-  <p>{status_chip} <a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+  <p>{status_chip} <a class="btn" href="/?{urlencode({'t': token})}">{icon("arrow-left")}Back to the review</a></p>
   {activity_html}
   {f'<div class="card"><strong>{_e(message)}</strong></div>' if message else ''}
 </div>
@@ -4256,14 +4361,14 @@ def render_tailor_models(
       </label>
     </div>
     <div class="row">
-      <button class="primary" type="submit" name="action" value="save">Save settings</button>
-      <button type="submit" name="action" value="test">Test each key</button>
+      <button class="primary" type="submit" name="action" value="save">{icon("floppy-disk")}Save settings</button>
+      <button type="submit" name="action" value="test">{icon("check-circle")}Test each key</button>
     </div>
   </form>
   <form method="post" action="/tailor-models/action" style="margin-top:10px">
     {_token_input(token)}
     <input type="hidden" name="action" value="clear_status">
-    <button type="submit">Clear last status</button>
+    <button type="submit">{icon("x-circle")}Clear last status</button>
   </form>
   <h4>Saved keys</h4>
   <ul class="queue">{key_rows}</ul>
@@ -4327,7 +4432,7 @@ def render_run(
             '<div class="card"><strong>Matched document found</strong>'
             f'<p class="sub"><code>{_e(match_doc)}</code></p>'
             f'<p style="margin:8px 0 0">'
-            f'<a class="btn primary" href="{_e(match_href)}">Open in Obsidian</a>'
+            f'<a class="btn primary" href="{_e(match_href)}">{icon("notebook")}Open in Obsidian</a>'
             f'</p></div>'
         )
     else:
@@ -4337,7 +4442,7 @@ def render_run(
             if href:
                 possible_items.append(
                     f'<li class="artifact-item"><code>{_e(candidate)}</code> '
-                    f'<a class="btn" href="{_e(href)}">Open in Obsidian</a></li>'
+                    f'<a class="btn" href="{_e(href)}">{icon("notebook")}Open in Obsidian</a></li>'
                 )
         if possible_items:
             match_block = (
@@ -4385,12 +4490,12 @@ def render_run(
             + f'<form method="post" action="/run/{confirm_id}/tailor-choice" '
             'style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">'
             + _token_input(token)
-            + '<button class="primary" type="submit" name="choice" value="replace">'
-            'Continue — replace existing files</button>'
-            + '<button type="submit" name="choice" value="numbered">'
-            'Continue — keep existing, create numbered copies</button>'
-            + '<button class="danger" type="submit" name="choice" value="cancel">'
-            'Cancel — keep existing files and mark as tailored</button>'
+            + f'<button class="primary" type="submit" name="choice" value="replace">'
+            f'{icon("arrows-clockwise")}Continue — replace existing files</button>'
+            + f'<button type="submit" name="choice" value="numbered">'
+            f'{icon("stack")}Continue — keep existing, create numbered copies</button>'
+            + f'<button class="danger" type="submit" name="choice" value="cancel">'
+            f'{icon("x-circle")}Cancel — keep existing files and mark as tailored</button>'
             + '</form></div>'
         )
 
@@ -4430,7 +4535,7 @@ def render_run(
             retry_btn = f'''
 <form method="post" action="/run/{run_id}/retry" style="margin:8px 0">
   {_token_input(token)}
-  <button class="primary" type="submit">Retry / rerun this tailoring</button>
+  <button class="primary" type="submit">{icon("arrows-clockwise")}Retry / rerun this tailoring</button>
 </form>'''
 
         clean_all_btn = ""
@@ -4440,7 +4545,7 @@ def render_run(
             move_desktop_btn = f'''
 <form method="post" action="/run/{run_id}/move-to-desktop" style="margin:8px 0">
   {_token_input(token)}
-  <button class="accent" type="submit">Copy CV + cover-letter PDF to Desktop/tailored</button>
+  <button class="accent" type="submit">{icon("copy")}Copy CV + cover-letter PDF to Desktop/tailored</button>
 </form>'''
 
         action_buttons = retry_btn + clean_all_btn + move_desktop_btn
@@ -4450,7 +4555,7 @@ def render_run(
             open_job_btn = (
                 f'<p style="margin:10px 0">'
                 f'<a class="btn primary" href="{_e(_review_query(token, view=view, query=query, channel=channel, deadline=deadline, include_tailored=include_tailored, row_id=row_id))}">'
-                f'Open this job — apply using the generated files'
+                f'{icon("paper-plane-tilt")}Open this job — apply using the generated files'
                 f'</a>'
                 f'</p>'
             )
@@ -4468,10 +4573,10 @@ def render_run(
     )
     if status == "queued":
         cancel = f'''<form method="post" action="/run/{_e(run["id"])}/cancel" style="margin-top:10px">
-  {_token_input(token)}<button class="danger" type="submit">Cancel this queued task</button></form>'''
+  {_token_input(token)}<button class="danger" type="submit">{icon("stop-circle")}Cancel this queued task</button></form>'''
     elif status == "running":
         cancel = f'''<form method="post" action="/run/{_e(run["id"])}/cancel" style="margin-top:10px" onsubmit="return confirm('Stop this tailoring run? Files already created will be kept, but the agent will stop right away.')">
-  {_token_input(token)}<button class="danger" type="submit">Cancel / Stop this run</button></form>'''
+  {_token_input(token)}<button class="danger" type="submit">{icon("stop-circle")}Cancel / Stop this run</button></form>'''
     elif status == "cancelled":
         result = '<div class="card">This task was cancelled. No new agent files were changed after the cancel.</div>'
 
@@ -4502,7 +4607,7 @@ def render_run(
         tailor_card = (
             f'<div class="card" id="tailor-status-card">'
             f'<span class="chip {_e(tailor_class)}" id="tailor-status-text">{_e(tailor_summary)}</span> '
-            f'<a class="btn" href="/tailor-models?{urlencode({"t": token})}">Change model or keys</a>'
+            f'<a class="btn" href="/tailor-models?{urlencode({"t": token})}">{icon("sliders-horizontal")}Change model or keys</a>'
             f'<div class="sub" id="tailor-activity">{_e(activity or "no request sent yet")}</div>'
             + (f'<div class="sub" id="tailor-connection">{_e(connection)}</div>' if connection else "")
             + '</div>'
@@ -4510,7 +4615,7 @@ def render_run(
 
     body = f"""
 {refresh}
-<p class="muted"><a href="{back}">← back to the review</a></p>
+<p class="muted"><a href="{back}">{icon("arrow-left")} back to the review</a></p>
 <h2 style="font-size:16px;margin:8px 0 12px">{heading}</h2>
 {tailor_card}
 {posting_block}
@@ -4521,7 +4626,7 @@ def render_run(
 {tailored_block}
 {match_block}
 <pre class="log">{_e(lines) or '(no output yet)'}</pre>
-<div class="row" style="margin-top:14px"><a class="btn" href="{back}">Back to the review</a></div>
+<div class="row" style="margin-top:14px"><a class="btn" href="{back}">{icon("arrow-left")}Back to the review</a></div>
 """
     return _layout("Agent run · JobSaver", body, token=token)
 
@@ -4532,7 +4637,7 @@ def render_runs(token: str, runs: list[_Run]) -> bytes:
     if not runs:
         body = f"""
 <p class="muted">No tailoring or note runs are currently running or queued.</p>
-<p><a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+<p><a class="btn" href="/?{urlencode({'t': token})}">{icon("arrow-left")}Back to the review</a></p>
 """
     else:
         rows = ""
@@ -4551,10 +4656,10 @@ def render_runs(token: str, runs: list[_Run]) -> bytes:
   <td style="width:140px"><code>{_e(run.id[:8])}</code></td>
   <td>{_e(kind_label)}</td>
   <td>{chip}</td>
-  <td style="text-align:right"><a class="btn" href="{_e(href)}">Open</a>
+  <td style="text-align:right"><a class="btn" href="{_e(href)}">{icon("arrow-square-out")}Open</a>
   <form method="post" action="/run/{_e(run.id)}/cancel" style="display:inline">
     {_token_input(token)}
-    <button class="danger" type="submit" style="padding:2px 8px;font-size:11px">Cancel</button>
+    <button class="danger" type="submit" style="padding:2px 8px;font-size:11px">{icon("stop-circle")}Cancel</button>
   </form></td>
 </tr>'''
         body = f"""
@@ -4567,7 +4672,7 @@ def render_runs(token: str, runs: list[_Run]) -> bytes:
 <p class="sub">Open a run to watch its progress in real time. Cancelling a
 queued run removes it from the queue; cancelling a running run stops the
 agent as soon as it can. Files already created are kept.</p>
-<p><a class="btn" href="/?{urlencode({'t': token})}">Back to the review</a></p>
+<p><a class="btn" href="/?{urlencode({'t': token})}">{icon("arrow-left")}Back to the review</a></p>
 """
     return _layout("Active runs · JobSaver", body, token=token)
 
@@ -4576,7 +4681,7 @@ def render_message(title: str, text: str, *, token: str, status: str = "ok") -> 
     body = (
         f'<div class="card"><strong>{_e(title)}</strong>'
         f'<p class="muted">{_e(text)}</p>'
-        f'<p><a class="btn" href="/?{urlencode({"t": token})}">Back to the review</a></p></div>'
+        f'<p><a class="btn" href="/?{urlencode({"t": token})}">{icon("arrow-left")}Back to the review</a></p></div>'
     )
     return _layout(title, body, token=token)
 
@@ -4662,15 +4767,15 @@ def _artifact_action_items(
         f'<form method="post" action="{endpoint}">{_token_input(token)}{filters}'
         f'<input type="hidden" name="path" value="{_e(item)}">'
         '<input type="hidden" name="action" value="file">'
-        f'<button type="submit">{_artifact_open_label(str(item))}</button></form>'
+        f'<button type="submit">{icon("arrow-square-out")}{_artifact_open_label(str(item))}</button></form>'
         f'<form method="post" action="{endpoint}">{_token_input(token)}{filters}'
         f'<input type="hidden" name="path" value="{_e(item)}">'
         '<input type="hidden" name="action" value="folder">'
-        '<button type="submit">Open folder</button></form>'
+        f'<button type="submit">{icon("folder-open")}Open folder</button></form>'
         f'<form method="post" action="/clean-artifact">{_token_input(token)}'
         f'<input type="hidden" name="path" value="{_e(item)}">'
         f'<input type="hidden" name="referer" value="{_e(referer)}">'
-        '<button class="danger" type="submit" style="min-height:34px;padding:4px 8px;font-size:12px">Clean</button></form>'
+        f'<button class="danger" type="submit" style="min-height:34px;padding:4px 8px;font-size:12px">{icon("broom")}Clean</button></form>'
         '</div></li>'
         for item in paths
     )

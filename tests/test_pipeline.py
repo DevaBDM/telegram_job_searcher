@@ -612,6 +612,22 @@ class WebReviewRenderTests(unittest.TestCase):
         self.assertIn(".view-tabs .btn:hover:not(.active-filter) .tab-text", web.CSS)
         self.assertIn("position: absolute", web.CSS)
 
+    def test_review_tabs_and_buttons_use_inline_svg_icons(self):
+        page = self._render_review_row()
+        self.assertIn('<svg class="icon" viewBox="0 0 256 256"', page)
+        self.assertIn('<span class="tab-icon"><svg class="icon"', page)
+        self.assertIn('data-view="active"', page)
+        for emoji in ("📋", "🗑", "🎯", "📦", "🚶", "✅", "🔍"):
+            self.assertNotIn(emoji, page)
+        self.assertNotIn("__CHECK_ICON__", web.SCRIPT)
+        self.assertIn('<svg class="icon"', web.SCRIPT)
+
+    def test_action_icon_map_uses_known_phosphor_icons(self):
+        for name in web._ACTION_ICONS.values():
+            self.assertIn('<svg class="icon"', web.icon(name))
+        with self.assertRaises(KeyError):
+            web.icon("not-a-real-icon")
+
     def test_splitter_script_persists_sizes_and_clamps_to_minimums(self):
         script = web.SCRIPT
         self.assertIn("pointerdown", script)
